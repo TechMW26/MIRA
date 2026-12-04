@@ -1,7 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { Bell, X } from 'lucide-react';
-import { scheduleRequest } from '../services/scheduledPrompts.js';
+import { acknowledgedReplies, acknowledgedStorageKey, rememberAcknowledgedReplies, scheduleRequest } from '../services/scheduledPrompts.js';
 import { buildChatPath } from '../services/chatRoutes.js';
 
 const ScheduledPrompts = createContext(null);
@@ -20,7 +20,8 @@ export function ScheduledPromptsProvider({ uid, children }) {
       const data = await scheduleRequest(uid, 'list', {}, controller.signal);
       if (version !== revision.current || controller.signal.aborted) return;
       setSchedules(data.schedules || []);
-      const updates = data.notifications || [];
+      const seen = new Set(acknowledgedReplies(uid));
+      const updates = (data.notifications || []).filter(n => !seen.has(n.id));
       setNotifications(updates);
       if (updates.length) window.dispatchEvent(new CustomEvent('mira:scheduled-replies', { detail: { uid, updates } }));
       setError('');
@@ -36,11 +37,18 @@ export function ScheduledPromptsProvider({ uid, children }) {
     const wake = () => { if (document.visibilityState !== 'hidden') refresh(); };
     wake();
     const interval = setInterval(wake, 60_000);
+    const onStorage = event => {
+      if (event.key !== acknowledgedStorageKey(uid)) return;
+      const seen = new Set(acknowledgedReplies(uid));
+      if (seen.size) setNotifications(previous => previous.filter(n => !seen.has(n.id)));
+    };
+    window.addEventListener('storage', onStorage);
     window.addEventListener('online', wake);
     window.addEventListener('focus', wake);
     document.addEventListener('visibilitychange', wake);
     return () => {
       controller.abort(); clearInterval(interval);
+      window.removeEventListener('storage', onStorage);
       window.removeEventListener('online', wake); window.removeEventListener('focus', wake);
       document.removeEventListener('visibilitychange', wake);
     };
@@ -52,7 +60,10 @@ export function ScheduledPromptsProvider({ uid, children }) {
     ++revision.current;
     const result = await scheduleRequest(uid, action, fields, signal);
     signal.throwIfAborted();
-    if (action === 'ack') setNotifications(previous => previous.filter(n => !fields.ids.includes(n.id)));
+    if (action === 'ack') {
+      rememberAcknowledgedReplies(uid, fields.ids);
+      setNotifications(previous => previous.filter(n => !fields.ids.includes(n.id)));
+    }
     await refresh();
     return result;
   }, [uid, refresh]);

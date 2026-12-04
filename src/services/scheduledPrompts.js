@@ -13,9 +13,11 @@ export async function scheduleRequest(uid, action, fields = {}, signal, dependen
     }
   };
   const requestSignal = AbortSignal.any([AbortSignal.timeout(25_000), ...(signal ? [signal] : [])]);
-  for (let attempt = 0; attempt < 2; attempt++) {
+  let renewToken = false, retriedRead = false;
+  for (;;) {
+    requestSignal.throwIfAborted();
     checkOwner();
-    const sessionToken = auth?.currentUser ? await auth.currentUser.getIdToken(attempt > 0) : readToken();
+    const sessionToken = auth?.currentUser ? await auth.currentUser.getIdToken(renewToken) : readToken();
     checkOwner();
     if (!sessionToken) throw new Error('Sign in to manage scheduled prompts.');
     const response = await (dependencies.fetchImpl || fetch)('/api/schedules', {
@@ -24,7 +26,15 @@ export async function scheduleRequest(uid, action, fields = {}, signal, dependen
     });
     const result = await response.json().catch(() => null);
     checkOwner();
-    if (response.status === 401 && attempt === 0 && auth?.currentUser) continue;
+    if (response.status === 401 && !renewToken && auth?.currentUser) {
+      renewToken = true;
+      continue;
+    }
+    if (action === 'list' && !retriedRead && [502, 503, 504].includes(response.status)) {
+      retriedRead = true;
+      await new Promise(resolve => setTimeout(resolve, 750));
+      continue;
+    }
     if (!response.ok || !result) throw new Error(result?.error || 'Scheduled prompts are temporarily unavailable.');
     return result;
   }
@@ -46,4 +56,26 @@ export function scheduleTiming({ frequency, dateTime, localTime, weekday, timeZo
   if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(localTime)) throw new Error('Choose a valid local time.');
   if (frequency === 'weekly' && (!Number.isInteger(weekday) || weekday < 0 || weekday > 6)) throw new Error('Choose a day of the week.');
   return { frequency, timeZone, localTime, ...(frequency === 'weekly' ? { weekday } : {}) };
+}
+
+export function acknowledgedStorageKey(uid) {
+  return 'mira-scheduled-seen-' + uid;
+}
+
+export function acknowledgedReplies(uid, storage) {
+  if (!uid) return [];
+  try {
+    const saved = JSON.parse((storage || globalThis.localStorage).getItem(acknowledgedStorageKey(uid)) || '[]');
+    return Array.isArray(saved) ? saved.filter(id => typeof id === 'string').slice(-128) : [];
+  } catch { return []; }
+}
+
+// Store only run IDs after the server acknowledges them. This also prevents
+// an older CDN/list response from reopening a dismissed popup in another tab.
+export function rememberAcknowledgedReplies(uid, ids, storage) {
+  if (!uid) return;
+  try {
+    const saved = [...new Set([...acknowledgedReplies(uid, storage), ...ids])].slice(-128);
+    (storage || globalThis.localStorage).setItem(acknowledgedStorageKey(uid), JSON.stringify(saved));
+  } catch { /* The server remains authoritative when device storage is unavailable. */ }
 }

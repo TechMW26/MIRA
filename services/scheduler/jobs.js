@@ -114,7 +114,9 @@ async function runOne(path, jobId, deps) {
       output = { ...output, status: 'failed', content: 'The scheduled result could not be delivered because the chat is no longer available.' };
     }
   }
-  await updateRun((current,state) => {
+  // A reply is already in the chat. Retry only the token-guarded receipt
+  // transaction if its connection drops, including after an uncertain commit.
+  const acknowledgeDelivery = () => updateRun((current,state) => {
     state.notifications[output.id] = { id: output.id, scheduleId: current.id, conversationId: current.conversationId, projectId: current.projectId,
       status: output.status, chatAvailable: !gone, title: output.status === 'completed' ? 'Scheduled reply ready' : 'Scheduled prompt could not finish',
       summary: current.prompt, createdAt: output.createdAt };
@@ -124,6 +126,18 @@ async function runOne(path, jobId, deps) {
     current.nextRunAt = gone ? null : nextOccurrence(current, Math.max(deps.now(),job.run.scheduledFor));
     current.enabled = current.nextRunAt !== null;
   });
+  for (let attempt = 0; ; attempt++) {
+    try { await acknowledgeDelivery(); break; }
+    catch (error) {
+      if (attempt >= 2) {
+        // If storage accepts a fresh write, let the next tick redeliver the
+        // deterministic message and finish the receipt without regenerating.
+        await updateRun(current => { current.run.leaseUntil = deps.now() + 15_000; }).catch(() => {});
+        throw error;
+      }
+      await new Promise(resolve => setTimeout(resolve, 150 * 3 ** attempt));
+    }
+  }
   return output.status;
 }
 

@@ -143,7 +143,7 @@ function RightPanel({ id, defaultWidth, minWidth = 280, maxWidth = 900, workspac
 
   return (
     <div
-      className="fixed top-0 right-0 bottom-0 z-40 flex animate-fade-in"
+      className="fixed top-0 right-0 bottom-0 z-50 flex animate-fade-in"
       style={{ width: width + 14 }}
     >
       <div

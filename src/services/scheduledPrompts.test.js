@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { scheduleRequest, scheduleTiming } from './scheduledPrompts.js';
+import { acknowledgedReplies, rememberAcknowledgedReplies, scheduleRequest, scheduleTiming } from './scheduledPrompts.js';
 
 test('prompt times use the selected timezone independently of the device and reject elapsed instants', () => {
   const fields = {frequency:'once',dateTime:'2030-07-04T09:30',timeZone:'Asia/Kolkata'};
@@ -26,4 +26,20 @@ test('an account switch during fetch discards the previous account’s unread re
     readUser:()=>({uid}), readToken:()=>'fixture', getAuth:async()=>null,
     fetchImpl:async()=>{uid='b'; return Response.json({notifications:[{id:'private'}]});},
   }), /account changed/);
+});
+test('polling recovers from a transient storage failure while a scheduled reply is being published', async () => {
+  let calls = 0;
+  const result = await scheduleRequest('alice','list',{},undefined,{
+    getAuth:async()=>null, readUser:()=>({uid:'alice'}), readToken:()=>'fixture',
+    fetchImpl:async()=> ++calls===1 ? Response.json({}, {status:503}) : Response.json({notifications:[{id:'finished'}]}),
+  });
+  assert.equal(calls,2);
+  assert.equal(result.notifications[0].id,'finished');
+});
+test('dismissed updates stay private to the account even when an older server list arrives', () => {
+  const map=new Map(), storage={getItem:key=>map.get(key),setItem:(key,value)=>map.set(key,value)};
+  rememberAcknowledgedReplies('alice',['first','second'],storage);
+  rememberAcknowledgedReplies('alice',['second'],storage);
+  assert.deepEqual(acknowledgedReplies('alice',storage),['first','second']);
+  assert.deepEqual(acknowledgedReplies('bob',storage),[]);
 });

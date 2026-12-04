@@ -192,3 +192,19 @@ test('scheduled current answer uses a model-selected public query, retries inter
   });
   assert.equal(refuse.content,'I cannot help with that request.');
 });
+
+test('a transient receipt write after chat delivery retries the receipt without waiting for the lease', async () => {
+  const f = fixture();
+  await f.act(once());
+  f.time += 2000;
+  let failed = 0;
+  const change = f.deps.changeRecord;
+  f.deps.changeRecord = (...args) => {
+    if (f.deliveries && !failed++) throw new Error('Storage switched versions.');
+    return change(...args);
+  };
+  assert.equal((await f.tick()).completed, 1);
+  assert.equal(f.generates, 1);
+  assert.equal(f.deliveries, 1);
+  assert.equal((await f.act({ action:'list' })).notifications.length, 1);
+});

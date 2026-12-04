@@ -66,12 +66,12 @@ export default function CanvasPanel({ messages = [], onClose }) {
   return (
     <div className={`flex flex-col ${fullscreen ? 'fixed inset-0 z-[300]' : 'h-full w-full'}`}
       style={fullscreen ? { background: 'var(--bg-primary)' } : undefined}>
-      <div className="flex items-center gap-2 px-3 py-2 flex-shrink-0" style={{ borderBottom: '1px solid var(--border)' }}>
+      <div className="flex flex-wrap items-center gap-2 px-3 py-2 flex-shrink-0" style={{ borderBottom: '1px solid var(--border)' }}>
         <Code2 size={13} style={{ color: 'var(--accent)' }} />
         <span className="text-xs font-semibold flex-1" style={{ color: 'var(--text-primary)' }}>
           Canvas {artifact ? `- ${artifact.type.toUpperCase()}` : ''}
         </span>
-        <div className="flex items-center gap-1">
+        <div className="ml-auto flex max-w-full flex-wrap items-center justify-end gap-1">
           {result?.artifacts.length > 1 && (
             <select aria-label="Code artifact" value={index} onChange={event => setSelection({ key: result.key, index: Number(event.target.value) })}
               className="min-w-0 max-w-36 rounded bg-zinc-900 px-1 py-1 text-xs text-white">
