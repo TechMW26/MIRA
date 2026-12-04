@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { shouldRunAgentTask } from './agentTask.js';
 import { buildSearchToolGuidance, decideRetrievalPolicy, declinesWebResearch } from './retrievalPolicy.js';
 
 test('classifier hints leave text search decisions to the model', () => {
@@ -90,4 +91,10 @@ test('an explicit offline discussion overrides the search toggle and classifier'
   }
   assert.equal(declinesWebResearch('Compare the evidence for the theory'), false);
   assert.equal(declinesWebResearch('Do you think the latest result changes the theory?'), false);
+});
+
+test('mentioning research in an offline reflection does not open a task runner', () => {
+  const allowWebResearch = false;
+  assert.equal(shouldRunAgentTask({text:'No web research please. What do you think?', allowWebResearch}), false);
+  assert.equal(shouldRunAgentTask({text:'Plan a small workshop without browsing.', allowWebResearch}), true);
 });

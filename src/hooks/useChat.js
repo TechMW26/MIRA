@@ -2401,6 +2401,7 @@ export default function useChat() {
             text: content,
             complexity: engineResult.classification?.complexity || 'low',
             requiresResearch: taskRequiresResearch,
+            allowWebResearch: retrievalPolicy.allowSearchTool,
             simpleGreeting: directConversation,
             mediaIntent: Boolean(wantsImageGeneration || wantsVideoGeneration || wantsOnlyMediaGallery),
             websiteInspection: Boolean(websiteInspectionRequest),

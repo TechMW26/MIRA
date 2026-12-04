@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { runResearchWorkers } from './researchWorkers.js';
-import { runAgentTask, extractAgentTaskAnswer } from './agentTask.js';
+import { auditResearchConclusion, runResearchWorkers } from './researchWorkers.js';
+import { runAgentTask, extractAgentTaskAnswer, extractAgentTaskFallback } from './agentTask.js';
 
 const entry = key => ({ results: [{ title: key, snippet: 'Observed source text', url: 'https://example.org/' + key }] });
 
@@ -23,6 +23,11 @@ test('lead delegates independent public evidence in parallel, reviews each branc
         reviewPrompts.push(prompt);
         return '{"sources":[1],"needsMore":false}';
       }
+      if (phase === 'auditing-conclusion') {
+        assert.match(prompt, /Observed source text/);
+        return '{"decision":"confirmed","sources":[1,2]}';
+      }
+      assert.equal(phase, 'executing', 'use the completed comparison directly for the audit');
       assert.match(prompt, /https:\/\/example.org\/water/);
       assert.match(prompt, /https:\/\/example.org\/power/);
       return 'Water demand and power demand have different seasonal peaks.';
@@ -39,6 +44,51 @@ test('lead delegates independent public evidence in parallel, reviews each branc
   assert.doesNotMatch(reviewPrompts[0], /example.org\/power/);
   assert.deepEqual(phases.filter(p => p.phase === 'step-completed').map(p => p.step), [1, 2, 3]);
   assert.match(extractAgentTaskAnswer(output), /different seasonal peaks/);
+});
+
+test('a separate claim audit removes unsupported precision, keeps raw evidence and resolves real citations', async () => {
+  const records = [{url:'https://example.org/study',title:'Study',snippet:'The surveyed sites averaged about 20 meters.'}];
+  const draft = 'The height is exactly 20 meters by definition, so all sites agree.';
+  let calls = 0;
+  const {answer} = await auditResearchConclusion({
+    question:'What was the average surveyed height?', draft, records,
+    generate:async (prompt,{phase}) => {
+      calls++;
+      assert.equal(phase,'auditing-conclusion');
+      assert.match(prompt,/averaged about 20 meters/);
+      assert.ok(prompt.includes(draft));
+      return '{"decision":"corrected","answer":"The average was about 20 meters. [S1]","sources":[1]}';
+    },
+  });
+  assert.equal(calls,1);
+  assert.match(answer,/about 20 meters/);
+  assert.match(answer,/https:\/\/example.org\/study/);
+  assert.doesNotMatch(answer,/exactly|by definition|\[S1\]/);
+});
+
+test('malformed, unsupported and incomplete audits return only the verification limit', async () => {
+  const options = {question:'What was the average?', draft:'Unverified result', records:entry('record').results};
+  for (const report of [
+    'Unparseable', {answer:'{"decision":"confirmed","sources":[1]}',incomplete:true},
+    '{"decision":"unverified"}', '{"decision":"confirmed","sources":[88]}',
+    '{"decision":"corrected","answer":"See [X](https://invented.test).","sources":[1]}',
+    '{"decision":"corrected","answer":"Guess [S88]","sources":[1]}',
+  ]) {
+    const answer = await auditResearchConclusion({...options, generate: async () => report});
+    assert.equal(answer.answer, undefined);
+    assert.match(answer.fallback, /could not verify/);
+    assert.match(answer.fallback, /example.org\/record/);
+    assert.doesNotMatch(answer.fallback, /Unverified result|invented.test/);
+  }
+  const withInventedDraft = await auditResearchConclusion({...options, draft:'Reported at https://invented.test/report.',generate:async ()=>'{"decision":"confirmed","sources":[1]}'});
+  assert.match(withInventedDraft.fallback,/could not verify/);
+});
+
+test('the final evidence audit honors cancellation and model refusals', async () => {
+  const options = {question:'What did the study report?', draft:'A result', records:entry('record').results};
+  await assert.rejects(auditResearchConclusion({...options,generate:async ()=>'{"status":"declined"}'}),{name:'TaskDeclinedError'});
+  const c = new AbortController();
+  await assert.rejects(auditResearchConclusion({...options,signal:c.signal, generate:async () => {c.abort(); return 'late';}}),{name:'AbortError'});
 });
 
 test('worker can investigate one gap, deduplicates sources, and cannot invent source links', async () => {
@@ -65,6 +115,46 @@ test('reviewer can redirect the one recovery search toward the requested primary
   });
   assert.deepEqual(queries, ['earth distance', 'site:nasa.gov earth distance']);
   assert.deepEqual(report.results, entry('official').results);
+});
+
+test('empty retrieval requests a simpler query and keeps the original publisher', async () => {
+  for (const suggested of ['solar data', null]) {
+    const queries = [];
+    const [report] = await runResearchWorkers({
+      assignments: [{instruction:'Find the reported solar measurement',queries:['site:example.org average solar power measurement','average solar power measurement primary sources']}],
+      search: async query => { queries.push(query); return queries.length === 1 ? {results:[]} : entry('official'); },
+      generate: async prompt => {
+        if (queries.length > 1) return '{"sources":[1],"needsMore":false}';
+        assert.match(prompt, /"records":\[\]/);
+        return suggested ? JSON.stringify({sources:[],needsMore:true,nextQuery:suggested}) : 'invalid review';
+      },
+    });
+    assert.deepEqual(queries, ['site:example.org average solar power measurement', suggested ? 'site:example.org solar data' : 'site:example.org solar power']);
+    assert.deepEqual(report.results, entry('official').results);
+  }
+});
+
+test('a failed audit after checkpoint resume marks synthesis partial and preserves retrieved links only', async () => {
+  const phases = [];
+  const output = await runAgentTask({
+    goal:'Compare the studies', checkpoint: {
+      plan: [{title:'A',instruction:'Read A',tool:'web.search'},{title:'B',instruction:'Read B',tool:'web.search'}],
+      results: ['a','b'].map(key => ({status:'done',text:'Worker interpretations are private',researchRecords:entry(key).results})),
+    },
+    generate:async (prompt,{phase})=>{
+      if (phase === 'synthesizing') return 'Unsupported precision from the draft.';
+      assert.equal(phase, 'auditing-conclusion');
+      assert.doesNotMatch(prompt, /Worker interpretations are private/);
+      return 'invalid audit';
+    },
+    onPhase:p=>phases.push(p.phase),
+  });
+  assert.equal(extractAgentTaskAnswer(output), '');
+  const fallback = extractAgentTaskFallback(output);
+  assert.match(fallback, /could not verify/);
+  assert.match(fallback, /https:\/\/example.org\/a/);
+  assert.doesNotMatch(fallback, /Unsupported precision/);
+  assert.ok(phases.includes('summary-error'));
 });
 
 test('one failed branch retains its status and the other branch can still contribute evidence', async () => {

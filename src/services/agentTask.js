@@ -1,4 +1,4 @@
-import { runResearchWorkers } from './researchWorkers.js';
+import { auditResearchConclusion, runResearchWorkers } from './researchWorkers.js';
 import { fallbackSearchQuery } from './searchQuery.js';
 import { parseClarification, restoreClarification, nextClarification, formatClarification } from './clarification.js';
 import { checkWorkerDecision, TaskDeclinedError, validateTaskResult, taskFailureNotice } from './taskResultQuality.js';
@@ -51,6 +51,7 @@ export function shouldRunAgentTask({
   text = '',
   complexity = 'low',
   requiresResearch = false,
+  allowWebResearch = true,
   simpleGreeting = false,
   mediaIntent = false,
   websiteInspection = false,
@@ -59,7 +60,7 @@ export function shouldRunAgentTask({
   if (!value || simpleGreeting || mediaIntent || websiteInspection) return false;
   const explicitResearch = RESEARCH_WORKFLOW_PATTERN.test(value);
   const explicitPlanning = PLANNING_WORKFLOW_PATTERN.test(value);
-  if (explicitResearch || MULTILINGUAL_RESEARCH_PATTERN.test(value) || explicitPlanning) return true;
+  if (explicitPlanning || (allowWebResearch && (explicitResearch || MULTILINGUAL_RESEARCH_PATTERN.test(value)))) return true;
   if (requiresResearch && complexity !== 'low' && /\b(compare|recommend|assess|analy[sz]e|report|options?|tradeoffs?|pros?\s+and\s+cons?)\b/i.test(value)) {
     return true;
   }
@@ -482,7 +483,7 @@ export async function runAgentTask({
           report.needsMore ? 'The available records do not fully resolve this assignment. State this limitation in the conclusion.' : '',
           formatSearchEvidence(report, jobs[offset].queries[0]),
         ].filter(Boolean).join('\n');
-        results.push({ status, text, ...(report.error ? {failureReason: report.error} : {}) });
+        results.push({ status, text, researchRecords: report.records.map(record => ({...record, selected: report.results.includes(record)})), ...(report.error ? {failureReason: report.error} : {}) });
         onPhase?.({ phase: report.error ? 'step-error' : 'step-completed', step: index + offset + 1, total: plan.length, title: plan[index + offset].title, result: text });
       }
       index += reports.length - 1;
@@ -566,15 +567,27 @@ export async function runAgentTask({
 
   signal?.throwIfAborted();
   onPhase?.({ phase: 'synthesizing', total: plan.length });
-  const fallback = [taskFailureNotice(plan, results), buildTaskFallback(goal, plan, results)].filter(Boolean).join('\n\n');
+  let fallback = [taskFailureNotice(plan, results), buildTaskFallback(goal, plan, results)].filter(Boolean).join('\n\n');
   let preferredAnswer = '';
   let incompleteConclusion = '';
   if (results.some((result) => result.status === 'done')) {
     try {
-      preferredAnswer = validateTaskResult(await generatePhase(buildTaskConclusionPrompt({ goal, context, plan, results }), {
+      const hasResearchWorkers = results.some(result => Array.isArray(result.researchRecords));
+      // The last reasoning assignment is already instructed to deliver the complete
+      // answer. Send it directly to independent evidence review when all branches finish.
+      const completedDraft = hasResearchWorkers && plan.at(-1)?.tool === 'reason'
+        && results.every(result => result.status === 'done') ? results.at(-1).text : '';
+      preferredAnswer = validateTaskResult(completedDraft || await generatePhase(buildTaskConclusionPrompt({ goal, context, plan, results }), {
         phase: 'synthesizing', think: false,
       }), goal);
       if (!preferredAnswer) throw new Error('The final summary was empty.');
+      if (hasResearchWorkers) {
+        const audited = await auditResearchConclusion({
+          question: goal, draft: preferredAnswer, records: results.flatMap(result => result.researchRecords || []), generate, signal,
+        });
+        preferredAnswer = audited.answer || '';
+        if (!preferredAnswer) fallback = [taskFailureNotice(plan, results), audited.fallback].filter(Boolean).join('\n\n');
+      }
     } catch (error) {
       if (error?.name === 'AbortError' || error instanceof TaskDeclinedError) throw error;
       if (error.clarification) return waitForUser(error.clarification);
