@@ -21,6 +21,7 @@ const ALLOWED_TOOL_NAMES = new Set([
   'code.run',
   'task.run',
   'computer.task',
+  'schedule.draft',
   'reminder.create',
   'reminder.list',
   'reminder.update',

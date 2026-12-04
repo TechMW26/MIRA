@@ -1,3 +1,4 @@
+import { openScheduleDraft } from './scheduleDraft.js';
 import { TOOL_NAMES } from './toolControl.js';
 import { executeDesktopTool } from './desktopBridge.js';
 import { runComputerTask } from './computerTask.js';
@@ -64,8 +65,12 @@ async function executeJavaScript(code = '') {
   });
 }
 
-export async function executeHostTool(call, { runTask, isCurrentRun, userId, allowWorkplace = true, onPrivateWorkplaceResult, workplaceRequest = talioRequest } = {}) {
+export async function executeHostTool(call, { runTask, isCurrentRun, userId, scheduleContext, allowWorkplace = true, onPrivateWorkplaceResult, workplaceRequest = talioRequest } = {}) {
   const args = call?.arguments || {};
+  if (call?.name === TOOL_NAMES.SCHEDULE_DRAFT) {
+    if (isCurrentRun && !isCurrentRun()) throw new Error('This chat request has ended.');
+    return JSON.stringify(openScheduleDraft(args, { ...scheduleContext, uid: userId }));
+  }
   if (String(call?.name || '').startsWith('talio.') && !allowWorkplace) throw new Error('Private Talio tools cannot run on behalf of another chat participant.');
   if ([TOOL_NAMES.TALIO_CONTEXT, TOOL_NAMES.TALIO_ACTIVITY, TOOL_NAMES.TALIO_RECEIPT].includes(call?.name)) {
     if (isCurrentRun && !isCurrentRun()) throw new Error('This task was stopped.');

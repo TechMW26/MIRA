@@ -12,6 +12,7 @@ export const TOOL_NAMES = Object.freeze({
   CODE: 'code.run',
   TASK: 'task.run',
   COMPUTER_TASK: 'computer.task',
+  SCHEDULE_DRAFT: 'schedule.draft',
   REMINDER_CREATE: 'reminder.create',
   REMINDER_LIST: 'reminder.list',
   REMINDER_UPDATE: 'reminder.update',

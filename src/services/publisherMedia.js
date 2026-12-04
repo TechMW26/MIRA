@@ -4,6 +4,7 @@ import { expandCompoundWords, normalizeSearchValue } from './searchRelevance.js'
 function decode(value = '') {
   return String(value).replace(/&amp;/gi, '&').replace(/&quot;/gi, '"').replace(/&#39;|&apos;/gi, "'")
     .replace(/&lt;/gi, '<').replace(/&gt;/gi, '>').replace(/&nbsp;/gi, ' ')
+    .replace(/&#x([\da-f]+);/gi, (_, code) => parseInt(code, 16) <= 0x10ffff ? String.fromCodePoint(parseInt(code, 16)) : '')
     .replace(/&#(\d+);/g, (_, code) => Number(code) <= 0x10ffff ? String.fromCodePoint(Number(code)) : '').trim();
 }
 
@@ -46,6 +47,14 @@ export function publisherVideo(raw, title, source, thumbnail = '') {
     return { platform: 'article', url, title, source, thumbnail: publicMediaUrl(thumbnail, source) };
   }
   return null;
+}
+
+export function isArticleReference(raw) {
+  const value = publicMediaUrl(raw);
+  if (!value || publisherVideo(value)) return false;
+  const url = new URL(value);
+  if (url.hostname === 'news.google.com' && url.pathname.startsWith('/rss/')) return false;
+  return !/\.(?:avif|gif|jpe?g|png|svg|webp|zip)$/i.test(url.pathname);
 }
 
 // Examine publisher-declared markup as data. Never run scripts or infer media
@@ -134,7 +143,10 @@ export function extractPublisherMedia(html = '', page = {}, anchor = '') {
   for (const match of markup.matchAll(/<video\b([^>]*)>([\s\S]*?)<\/video>/gi)) {
     const a = attributes('<video ' + match[1] + '>');
     const nested = match[2].match(/<source\b[^>]*>/i)?.[0] || '';
-    addVideo(attributes(nested).src, a.title || a['aria-label'], a.poster);
+    // A featured clip often uses a nearby editorial headline as its caption.
+    const following = /\bcontrols\b/i.test(match[1]) && markup.slice(match.index + match[0].length, match.index + match[0].length + 1100);
+    const heading = following && following.match(/<h[2-4]\b[^>]*>([^<]{4,230})<\/h[2-4]>/i)?.[1];
+    addVideo(attributes(nested).src, a.title || a['aria-label'] || decode(heading || ''), a.poster);
   }
   // Structured data is often available even when the visible page uses client rendering.
   for (const match of doc.matchAll(/<script\b[^>]*type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi)) {
@@ -165,4 +177,35 @@ export function extractPublisherMedia(html = '', page = {}, anchor = '') {
     images: (subjectImages.length ? subjectImages : candidates).sort((a, b) => b.score - a.score).map(({ item }) => item),
     videos: [...videos.values()],
   };
+}
+
+export const MEDIA_TARGET = 5;
+export const MEDIA_MAX = 10;
+
+export function distinctMedia(items) {
+  const seen = new Set();
+  return items.filter(item => {
+    const value = publicMediaUrl(item?.url);
+    if (!value) return false;
+    const u = new URL(value);
+    if (/^(?:(?:www\.|m\.)?youtube(?:-nocookie)?\.com|youtu\.be)$/i.test(u.hostname)) {
+      const video = publisherVideo(u.href);
+      if (video) u.href = video.url;
+    }
+    if (u.pathname === '/_next/image' && u.searchParams.get('url')) {
+      const original = publicMediaUrl(u.searchParams.get('url'), value);
+      if (original) u.href = original;
+    }
+    for (const key of [...u.searchParams.keys()]) if (/^(utm_|fbclid|gclid|ref$)/i.test(key)) u.searchParams.delete(key);
+    if (/\.(?:png|jpe?g|webp|avif)$/i.test(u.pathname)) {
+      // Mobile and desktop crops of one editorial image share a gallery slot.
+      const name = u.pathname.replace(/(?:%20|[._ -])+(?:mobile|desktop)(?:(?:%20| )?\(\d+\))?(?=\.[^.]+$)/i, '');
+      if (name !== u.pathname) u.pathname = name;
+      u.searchParams.delete('dpl');
+    }
+    const key = u.href.replace(/\/$/, '');
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  }).slice(0, MEDIA_MAX);
 }

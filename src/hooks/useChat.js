@@ -111,6 +111,7 @@ import {
   isAssistantIdentityQuestion,
   isSimpleGreeting,
 } from '../services/contextPolicy.js';
+import { asksToSchedulePrompt } from '../services/scheduleDraft.js';
 import { selectModelTools } from '../services/modelTools.js';
 import {
   AGENT_CAPABILITIES,
@@ -981,6 +982,8 @@ export default function useChat() {
   const sendSequenceRef = useRef(0);
   const activeResponseRef = useRef(null);
   const sessionStartedAtRef = useRef(Date.now());
+  const scheduleScope = useRef(null);
+  scheduleScope.current = { uid: user?.uid, conversationId: currentConversationId };
   const workspaceHistoryRef = useRef([]);
   const optimisticConversationIdRef = useRef(null);
   const sendGateRef = useRef(createChatSendGate());
@@ -1843,6 +1846,45 @@ export default function useChat() {
             },
           ),
         };
+
+        const scheduleRequest = pendingQuestion ? pendingQuestion.goal : String(options.displayContent || content);
+        if (!options.webPage && !isActingForAnotherUser && !isWorkplaceChat(convId) && asksToSchedulePrompt(scheduleRequest)) {
+          const userTimeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+          const planningMessages = [{ role: 'user', content: scheduleRequest }];
+          for (const exchange of exchanges) {
+            planningMessages.push({ role: 'assistant', content: exchange.questions.join('\n') }, { role: 'user', content: exchange.reply });
+          }
+          const answer = await sendChatMessage(planningMessages, undefined, [], {
+            think: false,
+            tools: selectModelTools({ allowScheduleDraft: true }).filter(tool => [TOOL_NAMES.SCHEDULE_DRAFT, TOOL_NAMES.ASK_USER].includes(tool.function.name)),
+            systemPrompt: `Prepare the user's scheduled MIRA prompt. Return schedule.draft, or user.ask if essential timing, subject, or an alternative to an unsupported recurrence is needed. Use five-field cron in the user’s time zone for weekdays, monthly or other precisely expressible patterns. Do not run the future prompt now. Only the person who saves the draft in Activity creates a schedule. Current instant: ${new Date().toISOString()}. User time zone: ${userTimeZone}.`,
+          });
+          if (!isCurrentRun()) return;
+          const call = extractToolCall(answer);
+          const clarification = call?.name === TOOL_NAMES.ASK_USER && nextClarification(call.arguments, scheduleRequest, exchanges);
+          if (clarification) {
+            completedAnswer = formatClarification(clarification);
+          } else if (call?.name === TOOL_NAMES.SCHEDULE_DRAFT) {
+            try {
+              await executeHostTool(call, { isCurrentRun, userId: user.uid, scheduleContext: {
+                request: scheduleRequest, conversationId: convId,
+                getScope: () => ({ ...scheduleScope.current, privateChat: isWorkplaceChat(convId) }),
+              } });
+              completedAnswer = 'Review the draft in Activity and choose Schedule prompt to save it.';
+            } catch (error) {
+              completedAnswer = `I couldn’t open a schedule draft. ${error.message}`;
+            }
+          } else {
+            completedAnswer = 'I couldn’t prepare that schedule. Open Activity → Scheduled prompts to enter the prompt and timing.';
+          }
+          if (!isCurrentRun()) return;
+          const update = { content: completedAnswer, isStreaming: false,
+            ...(clarification ? { clarification, isClarification: true } : {}) };
+          await updateMessage(convId, assistantMsgId, update);
+          setMessages(prev => prev.map(message => message.id === assistantMsgId ? { ...message, ...update, localEcho: false } : message));
+          await persistWorkspaceTurn(completedAnswer);
+          return { answer: completedAnswer };
+        }
 
         if (simpleGreeting) {
           const greetingResponse = buildGreetingResponse(content);
@@ -3041,7 +3083,7 @@ export default function useChat() {
                       signal?.throwIfAborted();
                       const references = referenceMediaForSearch(found, query);
                       if (isCurrentRun() && found.results?.length && references) {
-                        mediaForMessage = { ...mergeReferenceMedia(mediaForMessage, references), query: goal };
+                        mediaForMessage = { ...mergeReferenceMedia(mediaForMessage, references), query, galleryVersion: 2 };
                       }
                       return found;
                     },
@@ -3759,11 +3801,10 @@ export default function useChat() {
     }
     const citedUrls = (await extractCitedReferenceUrls(message)).filter(url => requestedUrls.includes(url));
     if (!citedUrls.length) throw new Error('This answer has no public sources to check.');
-    const found = await loadCitedMedia(citedUrls, signal);
-    if (!found.images.length && !found.videos.length) return found;
+    const found = await loadCitedMedia(citedUrls, signal, message.media?.query || '');
     signal.throwIfAborted();
     if (isWorkplaceChat(currentConversationId)) throw new Error('Public lookup is disabled in this chat.');
-    const media = { ...message.media, ...mergeReferenceMedia(message.media, found) };
+    const media = { ...message.media, ...mergeReferenceMedia(message.media, found), galleryVersion: 2 };
     await saveCitedMedia(currentConversationId, messageId, message.content, media, signal);
     signal.throwIfAborted();
     setMessages(previous => previous.map(item => item.id === messageId ? { ...item, media } : item));

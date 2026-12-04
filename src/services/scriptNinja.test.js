@@ -213,3 +213,22 @@ test('a single oversized turn returns an actionable context error without a fall
     assert.equal(calls, 1);
   });
 });
+
+test('an explicitly offered schedule draft round-trips a typed weekly schedule without writing it', async () => {
+  const { selectModelTools } = await import('./modelTools.js');
+  const tools = selectModelTools({ allowScheduleDraft: true }).filter(tool => tool.function.name === 'schedule.draft');
+  const request = 'Schedule a research summary every Monday at 09:30 in Kolkata.';
+  for (const weekday of [1, 'Monday', 7]) {
+    const args = { prompt: 'Summarize this week’s urban climate research.', frequency: 'weekly', timeZone: 'Asia/Kolkata', localTime: '09:30', weekday };
+    await mocked(async (_url, options) => {
+      const body = JSON.parse(options.body);
+      assert.equal(body.tools[0].function.name, 'schedule__draft');
+      assert.equal(body.messages.at(-1).content, request);
+      return Response.json({choices:[{message:{tool_calls:[{id:'draft_1',type:'function',function:{name:'schedule__draft',arguments:JSON.stringify(args)}}]},finish_reason:'tool_calls'}]});
+    }, async () => {
+      const completion = requestScriptNinja({ messages: [{ role: 'user', content: request }], tools });
+      if (weekday === 1) assert.equal((await completion).message.tool_calls[0].function.arguments, JSON.stringify(args));
+      else await assert.rejects(completion, error => error.code === 'mira_invalid_tool_call');
+    });
+  }
+});

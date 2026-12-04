@@ -327,3 +327,53 @@ test('older answers load just their cited pages in batches and can recover from 
   assert.deepEqual((await loadCitedMedia(urls)).images, [image]);
   assert.deepEqual(requests, [urls.slice(0, 5), urls.slice(5)]);
 });
+
+test('a supplementary gallery from the selected publisher survives definition filtering', async t => {
+  const brand = 'https://beaconforge.net/';
+  const independent = {url:'https://press.example/demonstration.jpg', source:'https://press.example/report', relatedTo:brand};
+  const wrong = {...independent, url:'https://wrong.example/other.jpg', relatedTo:'https://other.example/'};
+  t.mock.method(globalThis, 'fetch', async () => Response.json({
+    results:[{title:'BeaconForge', snippet:'BeaconForge produces lighting equipment for studios.', url:brand}],
+    media:{images:[independent,wrong],articles:[{url:independent.source,relatedTo:brand}]},
+  }));
+  const data = await searchWeb({query:'BeaconForge', definitionSubject:'BeaconForge', includeMedia:true,crawl:false});
+  assert.deepEqual(data.media.images, [independent]);
+  assert.equal(data.media.articles[0].url, independent.source);
+});
+
+test('a sparse saved gallery can expand from its public query while checking the original publisher', async t => {
+  const source = 'https://beaconforge.net/';
+  const independent = {url:'https://news.example/photo.jpg', source:'https://news.example/local', relatedTo:source};
+  const calls = [];
+  t.mock.method(globalThis,'fetch',async (endpoint, opts) => {
+    const body = JSON.parse(opts.body);
+    calls.push(endpoint);
+    if (endpoint === '/api/search') {
+      assert.equal(body.query, 'BeaconForge');
+      return Response.json({
+        results:[{title:'BeaconForge',url:source,snippet:'BeaconForge produces lighting equipment for studios.'}],
+        media:{images:[independent]},
+      });
+    }
+    return Response.json({pages:[{url:source,accessStatus:'ok',media:{images:[]}}]});
+  });
+  assert.deepEqual((await loadCitedMedia([source], undefined,'BeaconForge')).images,[independent]);
+  assert.deepEqual(calls, ['/api/search','/api/crawl']);
+});
+
+test('a private historical task goal never leaves the chat during gallery expansion', async t => {
+  const url = 'https://example.org/public-report';
+  const privateGoal = 'Compare this report with our confidential Redwood acquisition budget';
+  t.mock.method(globalThis, 'fetch', async (endpoint, options) => {
+    assert.equal(endpoint, '/api/crawl');
+    assert.deepEqual(JSON.parse(options.body), { urls:[url], includeMedia:true, anchor:'' });
+    return Response.json({pages:[{url,accessStatus:'ok',media:{}}]});
+  });
+  assert.deepEqual(await loadCitedMedia([url], undefined, privateGoal), {images:[],videos:[],articles:[]});
+});
+
+test('media destinations and news feed redirects do not count as additional article sources', () => {
+  const urls = ['https://youtu.be/rNvnTIHp7qI', 'https://example.org/image.webp', 'https://news.google.com/rss/articles/opaque', 'https://example.org/report'];
+  const refs = referenceMediaForSearch({results:urls.map(url=>({url}))}, 'research');
+  assert.deepEqual(refs.articles.map(item=>item.url), [urls[3]]);
+});

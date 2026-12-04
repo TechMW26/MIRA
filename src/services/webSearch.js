@@ -1,8 +1,10 @@
 import { diagnosticError, diagnosticLog, diagnosticWarn } from './diagnostics.js';
+import { distinctMedia, isArticleReference } from './publisherMedia.js';
 import {
   buildSearchQueryVariants,
   extractSearchSubject,
   hasMatchingPublisher,
+  normalizeSearchValue,
   rankDefinitionEvidence,
   selectDefinitionEvidence,
   rankSearchResults,
@@ -309,15 +311,8 @@ function mergeDeepResults(payloads = [], query = '', definitionSubject = '') {
 export function mergeReferenceMedia(...collections) {
   const media = {};
   for (const kind of ['images', 'videos', 'articles']) {
-    const items = new Map();
-    for (const collection of collections) {
-      for (const item of Array.isArray(collection?.[kind]) ? collection[kind] : []) {
-        if (!item || typeof item.url !== 'string' || !/^https?:\/\//i.test(item.url)) continue;
-        const key = item.url;
-        if (!items.has(key)) items.set(key, item);
-      }
-    }
-    media[kind] = [...items.values()];
+    const items = collections.flatMap(collection => Array.isArray(collection?.[kind]) ? collection[kind] : []);
+    media[kind] = distinctMedia(kind === 'articles' ? items.filter(item => isArticleReference(item?.url)) : items);
   }
   return media;
 }
@@ -327,7 +322,7 @@ export function referenceMediaForSearch(data, query) {
     url, title: title || url, type: type || 'article', ...(publishedAt ? { publishedAt } : {}),
   }));
   const media = mergeReferenceMedia(data.media, { articles });
-  return Object.values(media).some(items => items.length) ? { ...media, query } : null;
+  return Object.values(media).some(items => items.length) ? { ...media, query, galleryVersion: 2 } : null;
 }
 
 function definitionMedia(results, subject, media) {
@@ -343,9 +338,9 @@ function definitionMedia(results, subject, media) {
   const publisherSelected = hasMatchingPublisher(results, subject);
   const keep = url => pages.has(pageKey(url)) || (publisherSelected && hosts.has(hostname(url)));
   return {
-    images: media.images.filter(item => keep(item.source)),
-    videos: media.videos.filter(item => keep(item.source) || pages.has(pageKey(item.url))),
-    articles: media.articles.filter(item => pages.has(pageKey(item.url))),
+    images: media.images.filter(item => keep(item.source) || keep(item.relatedTo)),
+    videos: media.videos.filter(item => keep(item.source) || keep(item.relatedTo) || pages.has(pageKey(item.url))),
+    articles: media.articles.filter(item => keep(item.url) || keep(item.relatedTo)),
   };
 }
 
@@ -372,14 +367,37 @@ async function crawlSearchResults(results = [], signal, { includeMedia = false, 
 
 // Old messages have citation URLs but no gallery. The user can retrieve just
 // those public pages without resending the conversation or regenerating text.
-export async function loadCitedMedia(urls, signal) {
+export async function loadCitedMedia(urls, signal, publicQuery = '') {
   const collections = [];
   let readable = false;
+  // Historic task messages sometimes saved the private task goal in "query".
+  // Only search with a subject that can also be read from a public citation.
+  const candidate = typeof publicQuery === 'string' ? extractSearchSubject(publicQuery) : '';
+  const name = normalizeSearchValue(candidate).replaceAll(' ', '');
+  const confirmed = name.length >= 3 && /^[\p{L}\p{N}][\p{L}\p{M}\p{N} .'-]{0,99}$/u.test(candidate) && urls.some(value => {
+    try {
+      const url = new URL(value);
+      return normalizeSearchValue(url.hostname + ' ' + decodeURIComponent(url.pathname)).replaceAll(' ', '').includes(name);
+    } catch { return false; }
+  });
+  const subject = confirmed ? candidate : '';
+  if (subject) {
+    try {
+      const found = await searchWeb({
+        query: subject, definitionSubject: subject, includeMedia: true, anchor: subject, crawl: false,
+      }, { signal, retryEmpty: false, attemptsPerQuery: 1 });
+      const citedHosts = new Set(urls.map(url => new URL(url).hostname.replace(/^www\./, '')));
+      if (found.results.some(result => citedHosts.has(new URL(result.url).hostname.replace(/^www\./, '')))) {
+        collections.push(found.media);
+        readable = true;
+      }
+    } catch { signal?.throwIfAborted(); }
+  }
   for (let start = 0; start < urls.length; start += 5) {
     signal?.throwIfAborted();
     const deadline = AbortSignal.timeout(25_000);
     const batchSignal = signal ? AbortSignal.any([signal, deadline]) : deadline;
-    const pages = await crawlSearchResults(urls.slice(start, start + 5).map(url => ({ url })), batchSignal, { includeMedia: true });
+    const pages = await crawlSearchResults(urls.slice(start, start + 5).map(url => ({ url })), batchSignal, { includeMedia: true, anchor: subject });
     const available = pages.filter(page => page.accessStatus === 'ok');
     if (available.length) readable = true;
     collections.push(...available.map(page => page.media));

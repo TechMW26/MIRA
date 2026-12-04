@@ -55,6 +55,8 @@ const ROUTES = new Map([
   ['/api/generate-image', './api/generate-image.js'],
   ['/api/generate-video', './api/generate-video.js'],
   ['/api/media', './api/media.js'],
+  ['/api/schedules', './api/schedules.js'],
+  ['/api/run-schedules', './api/run-schedules.js'],
   ['/api/cleanup-media', './api/cleanup-media.js'],
 ]);
 

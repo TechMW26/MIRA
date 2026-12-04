@@ -8,6 +8,7 @@ export const AGENT_CAPABILITIES = Object.freeze({
   TASK: 'task.run',
   COMPUTER_TASK: 'computer.task',
   COMPUTER_CONTROL: 'computer.control',
+  SCHEDULE_DRAFT: 'schedule.draft',
   REMINDER_CREATE: 'reminder.create',
   REMINDER_LIST: 'reminder.list',
   REMINDER_UPDATE: 'reminder.update',
@@ -102,6 +103,7 @@ export function classifyDesktopWorkspaceRequest(text = '', runtime = getAgentRun
 
 const WEB_CAPABILITIES = Object.freeze([
   'talio.context', 'talio.action', 'talio.activity', 'talio.receipt',
+  AGENT_CAPABILITIES.SCHEDULE_DRAFT,
   AGENT_CAPABILITIES.REMINDER_CREATE,
   AGENT_CAPABILITIES.REMINDER_LIST,
   AGENT_CAPABILITIES.REMINDER_UPDATE,

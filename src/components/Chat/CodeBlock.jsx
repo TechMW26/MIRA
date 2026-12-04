@@ -32,6 +32,8 @@ export default function CodeBlock({ language, children }) {
         </div>
         <div className="flex items-center gap-1">
           <button
+            aria-label={collapsed ? 'Expand code' : 'Collapse code'}
+            aria-expanded={!collapsed}
             onClick={() => setCollapsed(!collapsed)}
             className="p-1.5 rounded-lg transition-all hover:scale-110"
             style={{ color: 'var(--text-tertiary)' }}
@@ -39,6 +41,7 @@ export default function CodeBlock({ language, children }) {
             {collapsed ? <ChevronDown size={13} /> : <ChevronUp size={13} />}
           </button>
           <button
+            aria-label="Copy code"
             onClick={handleCopy}
             className="p-1.5 rounded-lg transition-all hover:scale-110"
             style={{ color: copied ? '#10b981' : 'var(--text-tertiary)' }}

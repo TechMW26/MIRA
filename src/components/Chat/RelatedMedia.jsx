@@ -2,6 +2,7 @@ import { useState, useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { Play, ExternalLink, X, ImageIcon, Newspaper } from 'lucide-react';
 import { canLoadCitedMedia, extractCitedReferenceUrls, referenceMediaItems } from '../../services/referenceMedia.js';
+import { MEDIA_TARGET } from '../../services/publisherMedia.js';
 
 const sectionLabels = { video: 'Videos', image: 'Images', article: 'Articles and sources' };
 
@@ -113,8 +114,11 @@ export function MessageReferenceMedia({ message, onLoadReferenceMedia }) {
   const [citationUrls, setCitationUrls] = useState([]);
   const [lookup, setLookup] = useState({ status: 'idle' });
   const inFlight = useRef(false);
-  const hasVisuals = Boolean(saved?.images?.length || saved?.videos?.length);
-  const eligible = Boolean(onLoadReferenceMedia && message.id && canLoadCitedMedia(message) && !hasVisuals && !saved?.referencesChecked);
+  const media = lookup.media || saved;
+  const categories = ['images', 'videos', 'articles'];
+  const shortfalls = categories.filter(kind => (media?.[kind]?.length || 0) < MEDIA_TARGET);
+  const hasReferences = categories.some(kind => media?.[kind]?.length);
+  const eligible = Boolean(onLoadReferenceMedia && message.id && canLoadCitedMedia(message) && shortfalls.length);
   const requestVersion = useRef(0);
   useEffect(() => {
     inFlight.current = false;
@@ -138,32 +142,28 @@ export function MessageReferenceMedia({ message, onLoadReferenceMedia }) {
     inFlight.current = true;
     setLookup({ status: 'loading' });
     try {
-      const media = await onLoadReferenceMedia(message.id, citationUrls);
-      if (version === requestVersion.current) setLookup({ media, status: media?.images?.length || media?.videos?.length ? 'loaded' : 'empty' });
+      const updated = await onLoadReferenceMedia(message.id, citationUrls);
+      if (version === requestVersion.current) setLookup({ media: updated, status: 'loaded' });
     } catch {
       if (version === requestVersion.current) setLookup({ status: 'error' });
     } finally {
       if (version === requestVersion.current) inFlight.current = false;
     }
   }
-  const media = hasVisuals || !lookup.media ? saved : {
-    ...lookup.media, articles: [...(saved?.articles || []), ...(lookup.media.articles || [])],
-  };
   return (
     <>
       <RelatedMedia media={media} />
-      {onLoadReferenceMedia && !hasVisuals && (lookup.status === 'empty' || (eligible && citationUrls.length > 0 && lookup.status !== 'loaded')) && (
+      {eligible && citationUrls.length > 0 && (
         <div className="not-prose mt-2 text-xs" style={{ color: 'var(--text-secondary)' }}>
-          {lookup.status === 'empty' ? <span role="status">No reference images or videos were found on the cited pages.</span> : (
-            <>
-              {lookup.status === 'error' && <span role="status">The cited media could not be loaded. </span>}
-              <button type="button" onClick={load} disabled={lookup.status === 'loading'}
-                className="inline-flex min-h-9 items-center gap-1.5 rounded px-1 font-medium underline underline-offset-4 hover:opacity-85">
-                <ImageIcon aria-hidden="true" size={14} />
-                {lookup.status === 'loading' ? 'Loading reference media…' : lookup.status === 'error' ? 'Retry media lookup' : 'Load reference media'}
-              </button>
-            </>
+          {(lookup.status === 'loaded' || media?.galleryVersion === 2) && (
+            <p role="status">The sources yielded {shortfalls.map(kind => `${media?.[kind]?.length || 0} ${media?.[kind]?.length === 1 ? kind.slice(0, -1) : kind}`).join(', ')}.</p>
           )}
+          {lookup.status === 'error' && <span role="status">The cited media could not be loaded. </span>}
+          <button type="button" onClick={load} disabled={lookup.status === 'loading'}
+            className="inline-flex min-h-9 items-center gap-1.5 rounded px-1 font-medium underline underline-offset-4 hover:opacity-85">
+            <ImageIcon aria-hidden="true" size={14} />
+            {lookup.status === 'loading' ? 'Loading reference media…' : lookup.status === 'error' ? 'Retry media lookup' : hasReferences ? 'Find more references' : 'Load reference media'}
+          </button>
         </div>
       )}
     </>

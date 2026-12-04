@@ -603,7 +603,7 @@ export default function ChatWindow({ onMiraExpressionChange, compact = false }) 
 
       {panel === 'canvas' && (
         <RightPanel id="canvas" defaultWidth={480} minWidth={320} maxWidth={1000} workspaceMode={showWorkspace} onClose={() => setPanel(null)}>
-          <CanvasPanel messages={messages} onClose={() => setPanel(null)} onRequestCanvas={requestCanvas} />
+          <CanvasPanel messages={displayMessages} onClose={() => setPanel(null)} onRequestCanvas={requestCanvas} />
         </RightPanel>
       )}
       {panel === 'tasks' && (

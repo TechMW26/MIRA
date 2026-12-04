@@ -4,6 +4,7 @@ import { Copy, Check, FileText, FileCode, File, X, ExternalLink, Download, Refre
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import CodeBlock from './CodeBlock';
+import { hasMarkdownCode } from '../../services/codeArtifacts.js';
 import MindMap from './MindMap';
 import Chart from './Chart';
 import ParticleText from './ParticleText';
@@ -107,7 +108,7 @@ function normalizeMarkdownForDisplay(content = '') {
   const raw = String(content || '');
   if (!raw) return '';
   // Avoid touching fenced code blocks.
-  if (raw.includes('```')) return raw;
+  if (hasMarkdownCode(raw)) return raw;
 
   let normalized = raw.replace(/\r\n?/g, '\n');
   // Repair legacy replies whose Markdown line breaks were flattened before storage.
@@ -878,8 +879,10 @@ function MessageBubble({ message, isLast, onRetry, onEdit, onLoadReferenceMedia,
   const [exporting, setExporting] = useState(false);
   const [showExportMenu, setShowExportMenu] = useState(false);
   const [showEditModal, setShowEditModal] = useState(false);
-  const imagePrompt = !isUser ? extractImagePrompt(message.content) : '';
-  const videoPrompt = !isUser ? extractVideoPrompt(message.content) : '';
+  const usesCode = hasMarkdownCode(message.content);
+  const mediaMessage = !isUser && (!usesCode || message.generatedMedia || /^\s*\[(?:IMAGE|VIDEO)_GEN[:\]]/i.test(message.content));
+  const imagePrompt = mediaMessage ? extractImagePrompt(message.content) : '';
+  const videoPrompt = mediaMessage ? extractVideoPrompt(message.content) : '';
   const showThinking = !isUser && Boolean(message.thinkingContent);
   const searchingBubbleActive = !isUser && isLast && isSearching && message.content === '' && !showThinking;
   const taskBubbleActive = !isUser && isLast && taskWorkflow?.status === 'running';
@@ -1007,18 +1010,21 @@ function MessageBubble({ message, isLast, onRetry, onEdit, onLoadReferenceMedia,
         />
       );
     },
-    code({ node, inline, className, children, ...props }) {
-      const match = /language-(\w+)/.exec(className || '');
-      const lang = match?.[1];
-      const raw = String(children).replace(/\n$/, '');
-      if (!inline && lang === 'mindmap') return <MindMap content={raw} />;
-      if (!inline && lang === 'chart') return <Chart content={raw} />;
-      if (!inline && lang) return <CodeBlock language={lang}>{raw}</CodeBlock>;
+    pre({ node, children }) {
+      const code = node.children[0];
+      if (code?.tagName !== 'code') return <pre>{children}</pre>;
+      const className = code.properties?.className?.find(name => name.startsWith('language-'));
+      const language = className?.slice('language-'.length) || '';
+      const raw = code.children.map(child => child.value || '').join('').replace(/\n$/, '');
+      if (language === 'mindmap') return <MindMap content={raw} />;
+      if (language === 'chart') return <Chart content={raw} />;
+      return <CodeBlock language={language}>{raw}</CodeBlock>;
+    },
+    code({ children }) {
       return (
         <code
           className="px-1.5 py-0.5 rounded-md text-sm font-mono"
           style={{ background: 'var(--glass-bg)', color: 'var(--accent)' }}
-          {...props}
         >
           {children}
         </code>
@@ -1111,8 +1117,9 @@ function MessageBubble({ message, isLast, onRetry, onEdit, onLoadReferenceMedia,
         ) : (
           <div className={`hud-chat-bubble hud-chat-bubble-assistant${thinkingOnly ? ' is-thinking-only' : ''}${(!thinkingOnly && (message.isStreaming || searchingBubbleActive || taskBubbleActive)) ? ' is-active' : ''}${taskBubbleActive ? ' is-task-active' : ''}`}>
             <div className="hud-chat-bubble-label">
-              {taskBubbleActive ? 'MIRA · TASK ACTIVE' : searchingBubbleActive ? 'MIRA · SEARCHING' : (message.isThinkingActive || generationBubbleActive) ? 'MIRA · THINKING' : message.isStreaming ? 'MIRA · RESPONDING' : 'MIRA'}
+              {message.scheduledRunId ? 'MIRA · SCHEDULED' : taskBubbleActive ? 'MIRA · TASK ACTIVE' : searchingBubbleActive ? 'MIRA · SEARCHING' : (message.isThinkingActive || generationBubbleActive) ? 'MIRA · THINKING' : message.isStreaming ? 'MIRA · RESPONDING' : 'MIRA'}
             </div>
+            {message.scheduledRunId && message.scheduledPrompt && <details className="mira-scheduled-original"><summary>Scheduled prompt</summary><p>{message.scheduledPrompt}</p></details>}
             <div className="prose prose-base max-w-none overflow-x-auto break-words prose-headings:font-bold prose-p:leading-relaxed prose-li:leading-relaxed" style={{ color: 'var(--text-primary)' }}>
               {taskBubbleActive && (
                 <div className="task-live-status" role="status" aria-live="polite">
@@ -1149,7 +1156,7 @@ function MessageBubble({ message, isLast, onRetry, onEdit, onLoadReferenceMedia,
                 )
               ) : videoPrompt ? (
                 <GeneratedVideoCard prompt={videoPrompt} />
-              ) : message.isStreaming && message.content ? (
+              ) : message.isStreaming && message.content && !usesCode ? (
                 <ParticleText text={message.content} active />
               ) : (
                 <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>

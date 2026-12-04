@@ -4,6 +4,7 @@ dist
 dev-dist
 /desktop
 /api/*.test.js
+/services/scheduler/*.test.js
 /src/**/*.test.js
 /Mira-Logo.png
 MIRA-macOS-arm64.dmg

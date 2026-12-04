@@ -3712,3 +3712,21 @@ body.desktop-companion-mode #root {
     min-height: 30px;
   }
 }
+
+.mira-activity-sections { display: flex; gap: 4px; margin: 0 0 12px; padding: 3px; border: 1px solid var(--glass-border); border-radius: 10px; }
+.mira-activity-sections button { flex: 1; padding: 7px 4px; border-radius: 7px; font-size: 12px; color: var(--text-secondary); }
+.mira-activity-sections button[aria-pressed=true] { background: var(--glass-bg); color: var(--hud-cyan-soft); box-shadow: inset 0 0 0 1px var(--hud-cyan-dim); }
+.mira-activity-panel textarea, .mira-activity-panel select { width: 100%; min-width: 0; padding: 9px; border: 1px solid var(--glass-border); border-radius: 8px; background: var(--bg-primary); color: var(--text-primary); font: inherit; }
+.mira-activity-panel textarea { resize: vertical; }
+.mira-activity-panel button:disabled { opacity: .55; }
+.mira-schedule-toast { position: fixed; z-index: 84; right: max(16px, env(safe-area-inset-right)); bottom: max(18px, env(safe-area-inset-bottom)); width: min(320px, calc(100vw - 32px)); display: flex; align-items: flex-start; gap: 10px; padding: 14px; border: 1px solid var(--hud-cyan-dim); border-radius: var(--radius-panel); background: var(--bg-primary); color: var(--text-primary); box-shadow: 0 6px 26px #0005; font-size: 13px; animation: mira-schedule-in .2s ease-out; }
+.mira-schedule-toast > svg { flex: none; color: var(--hud-cyan-soft); }
+.mira-schedule-toast > div { flex: 1; min-width: 0; }
+.mira-schedule-toast p { margin: 4px 0 7px; color: var(--text-secondary); font-size: 12px; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.mira-schedule-toast button { color: var(--hud-cyan-soft); }
+.mira-schedule-toast small { margin-left: 12px; color: var(--text-secondary); }
+@keyframes mira-schedule-in { from { transform: translateY(10px); opacity: 0; } to { transform: translateY(0); opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .mira-schedule-toast { animation: none; } }
+.mira-scheduled-original { margin-block: 6px 12px; font-size: 12px; color: var(--text-secondary); }
+.mira-scheduled-original summary { cursor: pointer; }
+.mira-scheduled-original p { white-space: pre-wrap; overflow-wrap: anywhere; margin-block: 5px; }

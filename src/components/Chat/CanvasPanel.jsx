@@ -1,136 +1,10 @@
-import { useState, useRef } from 'react';
+import { useState, useMemo } from 'react';
+import { canPreviewCode, combineWebArtifacts, extractCodeArtifacts } from '../../services/codeArtifacts.js';
 import { X, RefreshCw, Download, Code2, Eye, Copy, Check, Maximize2 } from 'lucide-react';
-
-const RENDERABLE_TYPES = new Set(['html', 'svg', 'react']);
-const SCRIPT_TYPES = new Set(['javascript', 'typescript']);
-
-function normalizeLang(lang) {
-  const value = (lang || '').toLowerCase().trim();
-  if (value === 'html' || value === 'htm') return 'html';
-  if (value === 'svg') return 'svg';
-  if (value === 'jsx' || value === 'tsx' || value === 'react') return 'react';
-  if (value === 'js' || value === 'javascript') return 'javascript';
-  if (value === 'ts' || value === 'typescript') return 'typescript';
-  if (value === 'css') return 'css';
-  if (value === 'py' || value === 'python') return 'python';
-  return value || 'text';
-}
-
-function isFullHtmlDocument(code) {
-  return /<!DOCTYPE\s+html|<html[\s>]/i.test(code);
-}
-
-function isExternalAsset(url) {
-  return /^(https?:)?\/\//i.test(url) || /^(data|blob):/i.test(url);
-}
-
-function stripLocalAssetReferences(html) {
-  return html
-    .replace(/<link\b[^>]*>/gi, (tag) => {
-      if (!/rel=["']?stylesheet/i.test(tag)) return tag;
-      const href = tag.match(/href=["']([^"']+)["']/i)?.[1] || '';
-      return href && !isExternalAsset(href) ? '' : tag;
-    })
-    .replace(/<script\b[^>]*src=["']([^"']+)["'][^>]*>\s*<\/script>/gi, (tag, src) => (
-      src && !isExternalAsset(src) ? '' : tag
-    ));
-}
-
-function escapeScriptContent(code) {
-  return code.replace(/<\/script>/gi, '<\\/script>');
-}
-
-function insertBeforeCloseTag(html, closeTag, insertion) {
-  const regex = new RegExp(`</${closeTag}>`, 'i');
-  if (regex.test(html)) return html.replace(regex, `${insertion}\n</${closeTag}>`);
-  return `${html}\n${insertion}`;
-}
-
-function wrapHtmlFragment(fragment, css = '', javascript = '') {
-  return `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>body{font-family:system-ui,sans-serif;margin:16px;}\n${css}</style></head><body>${fragment}<script>${escapeScriptContent(javascript)}</script></body></html>`;
-}
-
-function buildCombinedHtml({ htmlBlocks = [], cssBlocks = [], scriptBlocks = [] }) {
-  const css = cssBlocks.map((block) => block.code).join('\n\n');
-  const javascript = scriptBlocks.map((block) => block.code).join('\n\n');
-  const fullDocuments = htmlBlocks.filter((block) => isFullHtmlDocument(block.code));
-  const fragments = htmlBlocks.filter((block) => !isFullHtmlDocument(block.code)).map((block) => block.code);
-
-  if (fullDocuments.length > 0) {
-    let html = stripLocalAssetReferences(fullDocuments[fullDocuments.length - 1].code);
-    if (fragments.length > 0) {
-      html = insertBeforeCloseTag(html, 'body', fragments.join('\n\n'));
-    }
-    if (css) html = insertBeforeCloseTag(html, 'head', `<style>\n${css}\n</style>`);
-    if (javascript) html = insertBeforeCloseTag(html, 'body', `<script>\n${escapeScriptContent(javascript)}\n</script>`);
-    return html;
-  }
-
-  return wrapHtmlFragment(fragments.join('\n\n'), css, javascript);
-}
-
-function extractArtifact(content) {
-  if (!content) return null;
-
-  const inlineSvg = content.match(/<svg[\s\S]*?<\/svg>/i);
-  const fenceRegex = /```([a-zA-Z0-9_+-]*)\s*\n?([\s\S]*?)```/g;
-  const blocks = [];
-  let match;
-
-  while ((match = fenceRegex.exec(content)) !== null) {
-    const type = normalizeLang(match[1]);
-    const code = (match[2] || '').replace(/\s+$/, '');
-    if (code) blocks.push({ type, code });
-  }
-
-  const contentWithoutFences = content.replace(fenceRegex, '');
-  const inlineHtml = contentWithoutFences.match(/(<!DOCTYPE[\s\S]*?<\/html>|<html[\s\S]*?<\/html>)/i)?.[1];
-  if (inlineHtml) blocks.unshift({ type: 'html', code: inlineHtml });
-
-  if (blocks.length === 0) {
-    if (inlineSvg) return { type: 'svg', code: inlineSvg[0] };
-    return null;
-  }
-
-  const htmlBlocks = blocks.filter((block) => block.type === 'html');
-  if (htmlBlocks.length > 0) {
-    return {
-      type: 'html',
-      code: buildCombinedHtml({
-        htmlBlocks,
-        cssBlocks: blocks.filter((block) => block.type === 'css'),
-        scriptBlocks: blocks.filter((block) => SCRIPT_TYPES.has(block.type)),
-      }),
-    };
-  }
-
-  const reactBlocks = blocks.filter((block) => block.type === 'react');
-  if (reactBlocks.length > 0) {
-    return {
-      type: 'react',
-      code: reactBlocks.map((block) => block.code).join('\n\n'),
-      css: blocks.filter((block) => block.type === 'css').map((block) => block.code).join('\n\n'),
-    };
-  }
-
-  const svgBlocks = blocks.filter((block) => block.type === 'svg');
-  if (svgBlocks.length > 0) {
-    return {
-      type: 'svg',
-      code: svgBlocks.map((block) => block.code).join('\n\n'),
-      css: blocks.filter((block) => block.type === 'css').map((block) => block.code).join('\n\n'),
-    };
-  }
-
-  for (let i = blocks.length - 1; i >= 0; i--) {
-    if (RENDERABLE_TYPES.has(blocks[i].type)) return blocks[i];
-  }
-  return blocks[blocks.length - 1];
-}
 
 function buildPreviewHtml(artifact) {
   if (artifact.type === 'html') {
-    if (artifact.code.includes('<!DOCTYPE') || artifact.code.includes('<html')) return artifact.code;
+    if (/^\s*(?:<!doctype\s+html|<html\b)/i.test(artifact.code)) return artifact.code;
     return `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>body{font-family:system-ui,sans-serif;margin:16px;}</style></head><body>${artifact.code}</body></html>`;
   }
   if (artifact.type === 'svg') {
@@ -139,44 +13,41 @@ function buildPreviewHtml(artifact) {
   return `<!DOCTYPE html><html><head><meta charset="utf-8"><script src="https://unpkg.com/react@18/umd/react.development.js"></script><script src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"></script><script src="https://unpkg.com/@babel/standalone/babel.min.js"></script><style>body{font-family:system-ui,sans-serif;margin:16px;}\n${artifact.css || ''}</style></head><body><div id="root"></div><script type="text/babel">${artifact.code}\nconst rootEl = document.getElementById('root');\nconst root = ReactDOM.createRoot(rootEl);\ntry { root.render(React.createElement(typeof App !== 'undefined' ? App : 'div', null, 'Component loaded')); } catch(e) { rootEl.innerHTML = '<pre style="color:red">'+e.message+'</pre>'; }</script></body></html>`;
 }
 
-function getArtifactSource(artifact, previewHtml) {
-  if (!artifact) return '';
-  if (artifact.type === 'html') return previewHtml || artifact.code;
-  if (artifact.type === 'react' && artifact.css) return `/* CSS */\n${artifact.css}\n\n/* React */\n${artifact.code}`;
-  if (artifact.type === 'svg' && artifact.css) return `<style>\n${artifact.css}\n</style>\n\n${artifact.code}`;
-  return artifact.code;
-}
-
 export default function CanvasPanel({ messages = [], onClose }) {
   const [tab, setTab] = useState('preview');
   const [copied, setCopied] = useState(false);
   const [fullscreen, setFullscreen] = useState(false);
   const [reloadKey, setReloadKey] = useState(0);
-  const iframeRef = useRef(null);
-
-  const artifact = (() => {
-    for (let i = messages.length - 1; i >= 0; i--) {
-      if (messages[i]?.role === 'assistant' && messages[i]?.content) {
-        const candidate = extractArtifact(messages[i].content);
-        if (candidate) return candidate;
+  const [selection, setSelection] = useState(null);
+  const result = useMemo(() => {
+    function find(role) {
+      for (let i = messages.length - 1; i >= 0; i--) {
+        const message = messages[i];
+        if (message?.role !== role) continue;
+        const snippets = extractCodeArtifacts(message.content);
+        if (!snippets.length) continue;
+        const combined = combineWebArtifacts(snippets);
+        const artifacts = combined ? [combined, ...snippets] : snippets;
+        const previewIndex = artifacts.findIndex(item => canPreviewCode(item.type));
+        return { key: message.id || i, streaming: Boolean(message.isStreaming), artifacts, defaultIndex: previewIndex >= 0 ? previewIndex : artifacts.length - 1 };
       }
+      return null;
     }
-    for (let i = messages.length - 1; i >= 0; i--) {
-      if (messages[i]?.content) {
-        const candidate = extractArtifact(messages[i].content);
-        if (candidate) return candidate;
-      }
-    }
-    return null;
-  })();
-
-  const canPreview = artifact && RENDERABLE_TYPES.has(artifact.type);
-  const previewHtml = canPreview ? buildPreviewHtml(artifact) : null;
+    return find('assistant') || find('user');
+  }, [messages]);
+  const index = selection?.key === result?.key && result?.artifacts[selection?.index] ? selection.index : result?.defaultIndex;
+  const artifact = result?.artifacts[index];
+  const canPreview = artifact && !result.streaming && canPreviewCode(artifact.type);
+  const previewHtml = useMemo(() => {
+    if (!canPreview) return null;
+    const css = result.artifacts.filter(item => item.type === 'css').map(item => item.code).join('\n\n');
+    return buildPreviewHtml({ ...artifact, css });
+  }, [canPreview, artifact, result]);
   const effectiveTab = canPreview ? tab : 'code';
 
   function handleCopy() {
     if (artifact) {
-      navigator.clipboard.writeText(getArtifactSource(artifact, previewHtml));
+      navigator.clipboard.writeText(artifact.code);
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
     }
@@ -184,12 +55,12 @@ export default function CanvasPanel({ messages = [], onClose }) {
 
   function handleDownload() {
     if (!artifact) return;
-    const ext = artifact.type === 'react' ? 'jsx' : artifact.type;
-    const blob = new Blob([getArtifactSource(artifact, previewHtml)], { type: 'text/plain' });
+    const blob = new Blob([artifact.code], { type: 'text/plain' });
     const anchor = document.createElement('a');
     anchor.href = URL.createObjectURL(blob);
-    anchor.download = `mira-artifact.${ext}`;
+    anchor.download = artifact.filename || `mira-artifact.${artifact.extension}`;
     anchor.click();
+    setTimeout(() => URL.revokeObjectURL(anchor.href), 1000);
   }
 
   return (
@@ -201,6 +72,12 @@ export default function CanvasPanel({ messages = [], onClose }) {
           Canvas {artifact ? `- ${artifact.type.toUpperCase()}` : ''}
         </span>
         <div className="flex items-center gap-1">
+          {result?.artifacts.length > 1 && (
+            <select aria-label="Code artifact" value={index} onChange={event => setSelection({ key: result.key, index: Number(event.target.value) })}
+              className="min-w-0 max-w-36 rounded bg-zinc-900 px-1 py-1 text-xs text-white">
+              {result.artifacts.map((item, i) => <option key={i} value={i}>{item.filename || `${i + 1}. ${item.type.toUpperCase()}`}</option>)}
+            </select>
+          )}
           {canPreview && (
             <button onClick={() => setTab(current => current === 'preview' ? 'code' : 'preview')}
               className="flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] transition-all hover:opacity-80"
@@ -209,23 +86,23 @@ export default function CanvasPanel({ messages = [], onClose }) {
             </button>
           )}
           {artifact && <>
-            <button onClick={handleCopy} className="p-1.5 rounded-lg hover:opacity-70" style={{ color: 'var(--text-tertiary)' }}>
+            <button aria-label="Copy artifact code" onClick={handleCopy} className="p-1.5 rounded-lg hover:opacity-70" style={{ color: 'var(--text-tertiary)' }}>
               {copied ? <Check size={12} style={{ color: '#10b981' }} /> : <Copy size={12} />}
             </button>
-            <button onClick={handleDownload} className="p-1.5 rounded-lg hover:opacity-70" style={{ color: 'var(--text-tertiary)' }}>
+            <button aria-label="Download artifact" onClick={handleDownload} className="p-1.5 rounded-lg hover:opacity-70" style={{ color: 'var(--text-tertiary)' }}>
               <Download size={12} />
             </button>
             {canPreview && (
-              <button onClick={() => setReloadKey(key => key + 1)}
+              <button aria-label="Reload preview" onClick={() => setReloadKey(key => key + 1)}
                 className="p-1.5 rounded-lg hover:opacity-70" style={{ color: 'var(--text-tertiary)' }}>
                 <RefreshCw size={12} />
               </button>
             )}
           </>}
-          <button onClick={() => setFullscreen(value => !value)} className="p-1.5 rounded-lg hover:opacity-70" style={{ color: 'var(--text-tertiary)' }}>
+          <button aria-label="Toggle full screen" onClick={() => setFullscreen(value => !value)} className="p-1.5 rounded-lg hover:opacity-70" style={{ color: 'var(--text-tertiary)' }}>
             <Maximize2 size={12} />
           </button>
-          <button onClick={onClose} className="p-1.5 rounded-lg hover:opacity-70" style={{ color: 'var(--text-tertiary)' }}>
+          <button aria-label="Close canvas" onClick={onClose} className="p-1.5 rounded-lg hover:opacity-70" style={{ color: 'var(--text-tertiary)' }}>
             <X size={13} />
           </button>
         </div>
@@ -243,7 +120,6 @@ export default function CanvasPanel({ messages = [], onClose }) {
         ) : effectiveTab === 'preview' ? (
           <iframe
             key={reloadKey}
-            ref={iframeRef}
             srcDoc={previewHtml || ''}
             className="w-full h-full border-0"
             title="Canvas Preview"
@@ -251,7 +127,7 @@ export default function CanvasPanel({ messages = [], onClose }) {
           />
         ) : (
           <pre className="p-4 text-xs overflow-auto h-full whitespace-pre-wrap break-words" style={{ color: 'var(--text-primary)', fontFamily: 'monospace' }}>
-            {getArtifactSource(artifact, previewHtml)}
+            {artifact.code}
           </pre>
         )}
       </div>

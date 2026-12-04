@@ -1,4 +1,4 @@
-export const config = { maxDuration: 20 };
+export const config = { maxDuration: 30 };
 
 import {
   detectFreshnessIntent,
@@ -11,7 +11,8 @@ import { expandCompoundWords, fuseSearchProviders } from '../src/services/search
 import { searchJina } from './_jinaSearch.js';
 import { guardRequest } from './_requestSecurity.js';
 import { fetchPublisherMedia, selectPublisherPages } from './_publisherMedia.js';
-import { publicMediaUrl, publisherVideo } from '../src/services/publisherMedia.js';
+import { publicMediaUrl, publisherVideo, distinctMedia, isArticleReference, MEDIA_TARGET } from '../src/services/publisherMedia.js';
+import { matchesCoverage, mediaIdentity, relatedArticles } from './_relatedCoverage.js';
 
 const BRAVE_KEY = process.env.BRAVE_SEARCH_API_KEY;
 const GOOGLE_KEY = process.env.GOOGLE_SEARCH_API_KEY;
@@ -280,11 +281,11 @@ async function searchBingNews(query) {
   } catch { return null; }
 }
 
-async function searchBingWeb(query) {
+async function searchBingWeb(query, signal) {
   try {
     const res = await fetch(
       `https://www.bing.com/search?q=${encodeURIComponent(query)}&format=rss`,
-      { headers: { 'User-Agent': UA }, signal: AbortSignal.timeout(8000) }
+      { headers: { 'User-Agent': UA }, signal: signal || AbortSignal.timeout(8000) }
     );
     if (!res.ok) return null;
     const items = parseRSS(await res.text()).slice(0, 8);
@@ -370,13 +371,13 @@ function ytQueryKeywords(query) {
     .filter((w) => w.length >= 4 && !STOP.has(w));
 }
 
-async function searchYouTube(query, anchorScope = null, strictAnchor = false) {
+async function searchYouTube(query, anchorScope = null, strictAnchor = false, signal) {
   try {
     const wantsFresh = /\b(latest|current|new|recent|today|this\s+year|202[5-9])\b/i.test(query);
     const currentYear = new Date().getUTCFullYear();
     const res = await fetch(
       `https://www.youtube.com/results?search_query=${encodeURIComponent(query)}&sp=CAMSAhAB`,
-      { headers: { 'User-Agent': UA, 'Accept-Language': 'en-US,en;q=0.9' }, signal: AbortSignal.timeout(8000) }
+      { headers: { 'User-Agent': UA, 'Accept-Language': 'en-US,en;q=0.9' }, signal: signal || AbortSignal.timeout(8000) }
     );
     if (!res.ok) return null;
     const html = await res.text();
@@ -493,6 +494,50 @@ async function searchBingImages(query, anchorScope = null, strictAnchor = false)
   } catch { return null; }
 }
 
+async function expandMediaCoverage({ media, pages, publisherMedia, mediaEvidence, results, subject, definition, anchorScope, signal }) {
+  const relatedTo = pages[0].url;
+  const seen = new Set(pages.map(page => page.url));
+  const sections = publisherMedia.flatMap(record => record.sections || []).filter(section => {
+    if (seen.has(section.url)) return false;
+    seen.add(section.url);
+    return true;
+  }).slice(0, 4);
+  const extraPages = await Promise.all(sections.map(section => fetchPublisherMedia(section, subject, signal, true)));
+  for (const key of ['images', 'videos']) {
+    const mixed = extraPages.flatMap(record => record[key].map((item, rank) => ({ item, rank })))
+      .sort((a, b) => a.rank - b.rank).map(entry => entry.item);
+    media[key] = distinctMedia([...media[key], ...mixed]);
+  }
+  const stories = extraPages.flatMap(record => (record.stories || []).map(item => ({ ...item, relatedTo })));
+  media.articles = distinctMedia([...media.articles, ...stories]);
+  const identity = mediaIdentity(subject, mediaEvidence, [...publisherMedia, ...extraPages]);
+  const terms = identity.named.length ? identity.named.slice(0, 2) : identity.terms.slice(0, 3);
+  if (terms.length || !definition) {
+    const qualified = [subject, ...terms].join(' ');
+    const seekArticles = media.articles.length < MEDIA_TARGET || media.images.length < MEDIA_TARGET;
+    const seekVideos = media.videos.length < MEDIA_TARGET;
+    const [coverage, indexed, yt, bingCoverage] = await Promise.all([
+      seekArticles ? searchJina(qualified + ' ' + identity.terms.slice(0, 3).join(' ') + ' news coverage', { signal }) : null,
+      seekVideos ? searchJina(qualified + ' site:youtube.com', { signal }) : null,
+      seekVideos ? searchYouTube(qualified, anchorScope, true, signal) : null,
+      seekArticles ? searchBingWeb(qualified, signal) : null,
+    ]);
+    const articles = relatedArticles([...(coverage || []), ...results, ...(bingCoverage || [])], identity, definition, relatedTo);
+    const videoRecords = [...(indexed || []), ...(yt || [])].filter(item => matchesCoverage(item, identity, definition));
+    const supplementary = videoRecords.map(item => publisherVideo(item.url, item.title, item.url)).filter(Boolean)
+      .map(item => ({ ...item, relatedTo }));
+    media.videos = distinctMedia([...media.videos, ...supplementary]);
+    media.articles = distinctMedia([...media.articles, ...articles]);
+    if (media.images.length < MEDIA_TARGET && articles.length) {
+      const candidates = articles.filter(item => !seen.has(item.url)).slice(0, 4);
+      const mediaPages = await Promise.all(candidates.map(page => fetchPublisherMedia(page, subject, signal)));
+      media.images = distinctMedia([...media.images, ...mediaPages.flatMap(page => page.images.map(item => ({ ...item, relatedTo })))]);
+      media.videos = distinctMedia([...media.videos, ...mediaPages.flatMap(page => page.videos.map(item => ({ ...item, relatedTo })))]);
+    }
+  }
+  media.articles = distinctMedia([...media.articles, ...extraPages.flatMap(record => record.article ? [record.article] : [])]);
+}
+
 export async function POST(req) {
   const guarded = guardRequest(req, { limit: 30, windowMs: 60_000, key: 'search' });
   if (guarded) return guarded;
@@ -547,11 +592,11 @@ export async function POST(req) {
 
     // Search providers have already resolved these URLs. Avoid blocking the
     // response on a second HEAD request to every result; only enrich media.
-    const { pages } = selectPublisherPages(results, definition);
+    const { pages, entityHost } = selectPublisherPages(results, definition);
     const mediaEvidence = definition ? pages : results;
     const publisherMedia = shouldFetchMedia
       ? await Promise.all(pages.filter(page => !publisherVideo(page.url))
-        .map(page => fetchPublisherMedia(page, definition || anchorScope.phrase, req.signal)))
+        .map(page => fetchPublisherMedia(page, definition || anchorScope.phrase, req.signal, Boolean(entityHost))))
       : [];
     const sourceImages = publisherMedia.flatMap(media => media.images);
     const sourceVideos = publisherMedia.flatMap(media => media.videos);
@@ -571,7 +616,7 @@ export async function POST(req) {
     }
 
     const articleMedia = highConfidenceMedia(
-      shouldFetchMedia ? mediaEvidence.filter(item => publicMediaUrl(item.url) && !publisherVideo(item.url)) : [],
+      shouldFetchMedia ? mediaEvidence.filter(item => isArticleReference(item.url)) : [],
       anchorScope,
       (item) => `${item.title || ''} ${item.snippet || ''} ${item.url || ''}`,
     ).map((item) => ({
@@ -611,7 +656,19 @@ export async function POST(req) {
       mergedVideos.push({ ...v, source: v.source || v.url });
     }
 
-    const media = { videos: mergedVideos, images: mergedImages, articles: articleMedia };
+    const media = { videos: distinctMedia(mergedVideos), images: distinctMedia(mergedImages), articles: distinctMedia(articleMedia) };
+    if (shouldFetchMedia && pages.length && Object.values(media).some(items => items.length < MEDIA_TARGET)) {
+      const subject = definition || anchorScope.phrase || searchQuery;
+      // Optional galleries must leave enough of the function lifetime to return
+      // the retrieved evidence to the answer, even when a secondary source stalls.
+      const signal = AbortSignal.any([req.signal, AbortSignal.timeout(8000)]);
+      try {
+        await expandMediaCoverage({ media, pages, publisherMedia, mediaEvidence, results, subject, definition, anchorScope, signal });
+      } catch (error) {
+        if (!signal.aborted) throw error;
+        req.signal.throwIfAborted();
+      }
+    }
     return new Response(JSON.stringify({
       results,
       media,

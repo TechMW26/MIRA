@@ -1,3 +1,4 @@
+import { readRememberedUser } from './authSessionStore.js';
 import { db } from '../config/firebase';
 import {
   ref,
@@ -273,9 +274,28 @@ export function subscribeMessages(convId, callback) {
     latest = ordered;
     emit(ordered);
   }, 'Message', `messages/${convId}`, 700);
+  const loadingScheduled = new Set();
+  // A chat can have a working HTTP connection while its Firebase listener is reconnecting.
+  // Fetch only the missing, identified replies so a late read cannot replace live turns.
+  const refreshScheduled = ({ detail }) => {
+    if (!detail?.uid || detail.uid !== readRememberedUser()?.uid) return;
+    for (const update of detail.updates || []) {
+      if (update.conversationId !== convId || update.chatAvailable === false || !/^[a-f0-9]{32}$/.test(update.id)) continue;
+      const id = 'scheduled-' + update.id;
+      if (loadingScheduled.has(id) || latest.some(row => row.id === id)) continue;
+      loadingScheduled.add(id);
+      restSnapshot(`messages/${convId}/${id}`).then(snapshot => {
+        const row = snapshot.val();
+        if (!active || detail.uid !== readRememberedUser()?.uid || row?.scheduledRunId !== update.id || latest.some(item => item.id === id)) return;
+        latest = orderMessages([...latest, { ...row, id }]);
+        emit(latest);
+      }).catch(() => {}).finally(() => loadingScheduled.delete(id));
+    }
+  };
+  globalThis.window?.addEventListener('mira:scheduled-replies', refreshScheduled);
   const refreshPrivate = () => emit(latest);
   globalThis.window?.addEventListener('mira:talio-link-changed', refreshPrivate);
-  return () => { active = false; emission++; unsubscribe(); globalThis.window?.removeEventListener('mira:talio-link-changed', refreshPrivate); };
+  return () => { active = false; emission++; unsubscribe(); globalThis.window?.removeEventListener('mira:scheduled-replies', refreshScheduled); globalThis.window?.removeEventListener('mira:talio-link-changed', refreshPrivate); };
 }
 
 // ── Shared project context ─────────────────────────────

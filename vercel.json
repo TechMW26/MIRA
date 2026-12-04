@@ -5,10 +5,13 @@
     "api/analyze.js": { "maxDuration": 60, "regions": ["iad1"] },
     "api/code-assist.js": { "maxDuration": 30, "regions": ["iad1"] },
     "api/media.js": { "maxDuration": 120 },
-    "api/cleanup-media.js": { "maxDuration": 300 }
+    "api/cleanup-media.js": { "maxDuration": 300 },
+    "api/run-schedules.js": { "maxDuration": 300 },
+    "api/schedules.js": { "maxDuration": 60 }
   },
   "crons": [
-    { "path": "/api/cleanup-media", "schedule": "0 3 * * *" }
+    { "path": "/api/cleanup-media", "schedule": "0 3 * * *" },
+    { "path": "/api/run-schedules", "schedule": "* * * * *" }
   ],
   "headers": [
     {

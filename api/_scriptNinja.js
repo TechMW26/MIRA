@@ -7,7 +7,7 @@ export function resolveScriptNinjaModel(model) {
 
 // These tools have structured inputs and can safely be planned one at a time.
 // Other host tools keep their existing execution and approval protocol.
-const nativeTools = new Set(['web.search', 'calculator.evaluate', 'weather.lookup', 'currency.convert', 'user.ask']);
+const nativeTools = new Set(['web.search', 'calculator.evaluate', 'weather.lookup', 'currency.convert', 'user.ask', 'schedule.draft']);
 const alias = name => name.replaceAll('.', '__');
 const validCallId = id => typeof id === 'string' && /^[a-zA-Z0-9_-]{1,160}$/.test(id);
 
@@ -17,6 +17,8 @@ function validArguments(args, schema = {}) {
   return Object.entries(args).every(([key, value]) => {
     const spec = schema.properties?.[key];
     if (!spec) return schema.additionalProperties !== false;
+    if (spec.enum && !spec.enum.includes(value)) return false;
+    if (spec.type === 'integer') return Number.isInteger(value) && value >= (spec.minimum ?? -Infinity) && value <= (spec.maximum ?? Infinity);
     if (spec.type === 'array') return Array.isArray(value)
       && value.length >= (spec.minItems ?? 0) && value.length <= (spec.maxItems ?? Infinity)
       && (!spec.items?.type || value.every(item => typeof item === spec.items.type && (typeof item !== 'string' || item.trim())));

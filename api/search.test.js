@@ -16,7 +16,7 @@ test('preserves non-Latin entity names in strict search anchors', () => {
   assert.deepEqual(anchor.terms, ['सांदीपनि', 'आश्रम']);
 });
 
-test('a definition request only attaches media from its selected evidence and skips independent media searches', async (t) => {
+test('a sparse definition gallery keeps its first-party evidence and searches again using identifying details', async (t) => {
   const { POST } = await import('./search.js');
   const lookedUp = [];
   const source = 'https://93.184.216.34/pod';
@@ -41,5 +41,8 @@ test('a definition request only attaches media from its selected evidence and sk
   assert.equal(media.images[0].source, source);
   assert.equal(media.videos[0].source, source);
   assert.equal(media.videos[0].videoId, 'Uar9PYreEOQ');
-  assert.ok(lookedUp.every(url => !/youtube\.com\/results|bing\.com\/images|site%3Ainstagram/.test(url)));
+  const videoSearch = lookedUp.map(url => new URL(url)).find(url => url.pathname === '/results');
+  assert.match(videoSearch.searchParams.get('search_query'), /Glasspod .*transparent/i);
+  assert.equal(media.videos.length, 1);
+  assert.equal(media.images.length, 1);
 });

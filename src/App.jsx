@@ -5,6 +5,7 @@ import AuthPage from './components/Auth/AuthPage';
 import MainLayout from './components/Layout/MainLayout';
 import DesktopCompanion from './components/Desktop/DesktopCompanion';
 import DesktopPermissionOnboarding from './components/Desktop/DesktopPermissionOnboarding';
+import { ScheduledPromptsProvider } from './contexts/ScheduledPromptsContext';
 const VoicePage = lazy(() => import('./components/Voice/VoicePage'));
 
 function ProtectedRoute({ children }) {
@@ -28,6 +29,7 @@ function ProtectedRoute({ children }) {
 }
 
 export default function App() {
+  const { user } = useAuth();
   const companion = typeof window !== 'undefined'
     && Boolean(window.miraDesktop)
     && new URLSearchParams(window.location.search).get('desktopCompanion') === '1';
@@ -35,7 +37,7 @@ export default function App() {
   if (companion) return <DesktopCompanion />;
 
   return (
-    <>
+    <ScheduledPromptsProvider key={user?.uid || 'guest'} uid={user?.uid}>
       {typeof window !== 'undefined' && window.miraDesktop && <DesktopPermissionOnboarding />}
     <Routes>
       <Route path="/auth" element={<AuthPage />} />
@@ -49,6 +51,6 @@ export default function App() {
         }
       />
     </Routes>
-    </>
+    </ScheduledPromptsProvider>
   );
 }

@@ -4,12 +4,29 @@ import { useAuth } from '../../contexts/AuthContext';
 import { claimDueProactiveEvents, createReminder, EVENT_TYPES, readProactiveStore, subscribeProactiveStore, updateProactiveEvent, updateProactiveSettings } from '../../services/proactiveEvents.js';
 import { sendDesktopNotification } from '../../services/desktopBridge.js';
 
+import ScheduledPrompts from './ScheduledPrompts';
+import { useChatContext } from '../../contexts/ChatContext';
+
 export default function ProactiveCenter() {
   const { user } = useAuth();
   const [store, setStore] = useState(null), [open, setOpen] = useState(false), [alerts, setAlerts] = useState([]);
   const [storeOwner, setStoreOwner] = useState('');
   const [title, setTitle] = useState(''), [date, setDate] = useState(''), [error, setError] = useState('');
+  const [section, setSection] = useState('schedules');
   const uid = user?.uid;
+  const { currentConversationId } = useChatContext();
+  const [draft, setDraft] = useState(null);
+  useEffect(() => {
+    function acceptDraft(event) {
+      const data = event.detail;
+      if (!uid || !currentConversationId || data?.uid !== uid || data.conversationId !== currentConversationId) return;
+      event.preventDefault();
+      setDraft({ ...data, key: crypto.randomUUID() }); setSection('schedules'); setOpen(true);
+    }
+    window.addEventListener('mira-schedule-draft', acceptDraft);
+    return () => window.removeEventListener('mira-schedule-draft', acceptDraft);
+  }, [uid, currentConversationId]);
+  const currentDraft = draft?.uid === uid && draft?.conversationId === currentConversationId ? draft : null;
   useEffect(() => {
     if (!uid) { setStore(null); setAlerts([]); return undefined; }
     let active = true;
@@ -41,9 +58,11 @@ export default function ProactiveCenter() {
     updateProactiveEvent(uid, event.id, action, { until: Date.now() + 600_000 }); setAlerts(previous => previous.filter(e => e.id !== event.id));
   });
   return <>
-    <button type="button" className="mira-activity-trigger" style={{ right: window.miraDesktop ? 160 : 16 }} aria-label="Open Mira activity and reminders" aria-expanded={open} onClick={() => setOpen(!open)}><Bell size={16} /><span>Activity{events.length ? ` · ${events.length}` : ''}</span></button>
+    <button type="button" className="mira-activity-trigger" style={{ right: window.miraDesktop ? 160 : 16 }} aria-label="Open Mira activity and reminders" aria-expanded={open} onClick={() => { setDraft(null); setOpen(!open); }}><Bell size={16} /><span>Activity{events.length ? ` · ${events.length}` : ''}</span></button>
     {open && <section className="mira-activity-panel" role="dialog" aria-modal="false" aria-label="Mira activity and reminders">
-      <header><h2>Activity & reminders</h2><button type="button" aria-label="Close activity" onClick={() => setOpen(false)}><X size={18} /></button></header>
+      <header><h2>Activity</h2><button type="button" aria-label="Close activity" onClick={() => setOpen(false)}><X size={18} /></button></header>
+      <div className="mira-activity-sections" aria-label="Activity views">{[['schedules', 'Scheduled prompts'], ['reminders', 'Device reminders']].map(([key, label]) => <button key={key} type="button" aria-pressed={section === key} onClick={() => setSection(key)}>{label}</button>)}</div>
+      {section === 'schedules' ? <ScheduledPrompts key={currentDraft?.key || 'manual'} draft={currentDraft} /> : <>
       <p className="mira-activity-note">Reminders live on this device. Keep Mira running for timely alerts; overdue reminders appear when you return.</p>
       <form onSubmit={event => { event.preventDefault(); change(() => { createReminder(uid, { title, dueAt: new Date(date).getTime() }); setTitle(''); setDate(''); setStore(readProactiveStore(uid)); }); }}>
         <label>Remind me about<input required maxLength={160} value={title} onChange={event => setTitle(event.target.value)} placeholder="Prepare for the meeting" /></label>
@@ -62,7 +81,8 @@ export default function ProactiveCenter() {
         <strong>{event.title}</strong><time dateTime={new Date(event.dueAt).toISOString()}>{new Date(Math.max(event.dueAt, event.snoozedUntil)).toLocaleString()}</time>
         {event.summary && <p>{event.summary}</p>}<div><button type="button" onClick={() => update(event, 'snooze')}>Snooze 10m</button><button type="button" onClick={() => update(event, 'complete')}>Done</button><button type="button" onClick={() => update(event, 'dismiss')}>Dismiss</button></div>
       </article>)}</div>
+      </>}
     </section>}
-    {!open && alerts.length > 0 && <aside className="mira-activity-alert" role="alert"><button className="mira-activity-alert-close" type="button" aria-label="Hide reminder alert" onClick={() => setAlerts([])}><X size={16} /></button>{alerts.map(event => <div key={event.id}><strong>{event.title}</strong><div><button type="button" onClick={() => update(event, 'snooze')}>Snooze 10m</button><button type="button" onClick={() => update(event, 'dismiss')}>Dismiss</button><button type="button" onClick={() => setOpen(true)}>Details</button></div></div>)}</aside>}
+    {!open && alerts.length > 0 && <aside className="mira-activity-alert" role="alert"><button className="mira-activity-alert-close" type="button" aria-label="Hide reminder alert" onClick={() => setAlerts([])}><X size={16} /></button>{alerts.map(event => <div key={event.id}><strong>{event.title}</strong><div><button type="button" onClick={() => update(event, 'snooze')}>Snooze 10m</button><button type="button" onClick={() => update(event, 'dismiss')}>Dismiss</button><button type="button" onClick={() => { setSection('reminders'); setOpen(true); }}>Details</button></div></div>)}</aside>}
   </>;
 }
