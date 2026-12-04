@@ -3,6 +3,7 @@ import {
   buildSearchQueryVariants,
   extractSearchSubject,
   rankDefinitionEvidence,
+  selectDefinitionEvidence,
   rankSearchResults,
 } from './searchRelevance.js';
 
@@ -175,7 +176,7 @@ async function searchWebOnce(payload = {}, options = {}) {
           signal,
         });
         const data = await readSearchResponse(response);
-        const rankResults = definitionSubject ? rankDefinitionEvidence : rankSearchResults;
+        const rankResults = definitionSubject ? selectDefinitionEvidence : rankSearchResults;
         const rankedData = {
           ...data,
           results: rankResults(

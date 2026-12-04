@@ -151,6 +151,12 @@ function containsDefinitionName(text, name) {
   });
 }
 
+function matchesPublisherName(host, name) {
+  const parts = host.split('.');
+  return (parts.length === 2 || (parts.length === 3 && /^(?:co|com|org|net|ac|gov)$/.test(parts[1])))
+    && definitionWords(parts[0]).join('') === name;
+}
+
 function definitionScore(result, subject) {
   const name = definitionWords(subject).join('');
   const snippet = normalizeSearchValue(result.snippet);
@@ -160,14 +166,12 @@ function definitionScore(result, subject) {
   let host;
   try {
     const url = new URL(result.url);
-    if (!/^https?:$/.test(url.protocol)) return 0;
+    if (!/^https?:$/.test(url.protocol) || url.username || url.password) return 0;
     host = url.hostname.replace(/^www\./, '');
   } catch { return 0; }
   const titleMatch = containsDefinitionName(result.title, name);
   const snippetMatch = containsDefinitionName(result.snippet, name);
-  const hostParts = host.split('.');
-  const domainMatch = (hostParts.length === 2 || (hostParts.length === 3 && /^(?:co|com|org|net|ac|gov)$/.test(hostParts[1])))
-    && definitionWords(hostParts[0]).join('') === name;
+  const domainMatch = matchesPublisherName(host, name);
   if (!titleMatch && !snippetMatch && !domainMatch) return 0;
   return 1 + Number(titleMatch) * 3 + Number(snippetMatch) * 3 + Number(domainMatch) * 4;
 }
@@ -186,6 +190,19 @@ export function rankDefinitionEvidence(results = [], subject = '', limit = 8) {
     })
     .slice(0, limit)
     .map(({ result }) => result);
+}
+
+// The same literal name can identify separate organizations. For a simple
+// definition, describe one documented referent. Cross-publisher reporting
+// alone is insufficient to establish that two things share an identity.
+export function selectDefinitionEvidence(results, subject) {
+  const ranked = rankDefinitionEvidence(results, subject);
+  const hostname = record => new URL(record.url).hostname.replace(/^www\./, '');
+  const name = definitionWords(subject).join('');
+  const publisher = ranked.find(record => matchesPublisherName(hostname(record), name));
+  if (!publisher) return ranked.slice(0, 1);
+  const host = hostname(publisher);
+  return ranked.filter(record => hostname(record) === host).slice(0, 3);
 }
 
 export function scoreSearchResult(result = {}, query = '') {

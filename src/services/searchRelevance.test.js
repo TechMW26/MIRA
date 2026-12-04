@@ -5,8 +5,18 @@ import {
   extractDefinitionSubject,
   fuseSearchProviders,
   rankDefinitionEvidence,
+  selectDefinitionEvidence,
   rankSearchResults,
 } from './searchRelevance.js';
+
+test('a definition cannot borrow technology, pilots or owners from a namesake', () => {
+  const product = {title:'BrightForge', snippet:'BrightForge makes portable furnaces.',url:'https://brightforge.in/'};
+  const details = {...product, url:'https://www.brightforge.in/technology'};
+  const namesake = {...product, snippet:'BrightForge builds software and has a publishing pilot.',url:'https://brightforge.ai/'};
+  const press = {...namesake, url:'https://news.example/software-pilot'};
+  assert.deepEqual(selectDefinitionEvidence([product, namesake, details, press], 'BrightForge'), [product, details]);
+  assert.deepEqual(selectDefinitionEvidence([press, {...press, url:'https://other.example/story'}], 'BrightForge'), [press]);
+});
 
 test('extracts the entity instead of conversational filler', () => {
   assert.equal(extractSearchSubject('What do you know about the AlgaeTree?'), 'AlgaeTree');
