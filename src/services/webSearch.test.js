@@ -89,6 +89,20 @@ test('a public name keeps its spelling even if the usual search text normalizer 
   assert.deepEqual(queries.slice(0, 2), ['Yaht', '"Yaht"']);
 });
 
+test('an exact-name social post triggers a publisher lookup before synthesis', async t => {
+  const queries = [];
+  const post = {url:'https://www.instagram.com/p/example', title:'A Bright Forge pilot', snippet:'Bright Forge launched a rural heating pilot.'};
+  const official = {url:'https://brightforge.in/', title:'BrightForge', snippet:'BrightForge designs electric kilns for artists.'};
+  t.mock.method(globalThis, 'fetch', async (_url, options) => {
+    const {query} = JSON.parse(options.body);
+    queries.push(query);
+    return Response.json({results: query.includes('official website') ? [official] : [post]});
+  });
+  const result = await searchWeb({query:'BrightForge', definitionSubject:'BrightForge', includeMedia:false, crawl:false});
+  assert.deepEqual(queries, ['BrightForge', '"BrightForge" official website']);
+  assert.deepEqual(result.results.map(record => record.url), [official.url]);
+});
+
 test('extracts the subject from a Hinglish research question', () => {
   const queries = buildSearchRetryQueries('Mujhe algaetree ke baare mein current verified details batao.');
   assert.ok(queries.includes('algaetree'));

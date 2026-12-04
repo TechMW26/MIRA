@@ -157,6 +157,12 @@ function matchesPublisherName(host, name) {
     && definitionWords(parts[0]).join('') === name;
 }
 
+export function hasMatchingPublisher(results, subject) {
+  const name = definitionWords(subject).join('');
+  return results.some(record => URL.canParse(record.url)
+    && matchesPublisherName(new URL(record.url).hostname.replace(/^www\./, ''), name));
+}
+
 function definitionScore(result, subject) {
   const name = definitionWords(subject).join('');
   const snippet = normalizeSearchValue(result.snippet);
@@ -200,7 +206,13 @@ export function selectDefinitionEvidence(results, subject) {
   const hostname = record => new URL(record.url).hostname.replace(/^www\./, '');
   const name = definitionWords(subject).join('');
   const publisher = ranked.find(record => matchesPublisherName(hostname(record), name));
-  if (!publisher) return ranked.slice(0, 1);
+  if (!publisher) {
+    // Prefer a source that uses the user's actual spelling in its title over
+    // a post that only mentions the individual words.
+    const literal = record => definitionWords(record.title).includes(name);
+    const article = ranked.find(record => literal(record) && !/(^|\.)(?:instagram|facebook|tiktok|youtube|x)\.com$/.test(hostname(record)));
+    return article ? [article] : ranked.slice(0, 1);
+  }
   const host = hostname(publisher);
   return ranked.filter(record => hostname(record) === host).slice(0, 3);
 }

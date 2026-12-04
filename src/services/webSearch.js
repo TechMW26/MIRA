@@ -2,6 +2,7 @@ import { diagnosticError, diagnosticLog, diagnosticWarn } from './diagnostics.js
 import {
   buildSearchQueryVariants,
   extractSearchSubject,
+  hasMatchingPublisher,
   rankDefinitionEvidence,
   selectDefinitionEvidence,
   rankSearchResults,
@@ -143,8 +144,8 @@ async function searchWebOnce(payload = {}, options = {}) {
     ? buildSearchRetryQueries(payload?.query, freshness)
     : [String(payload?.query || '').trim()].filter(Boolean);
   // Generic spelling corrections (for example "yaht" to "yacht") may change a name.
-  const queryVariants = definitionSubject
-    ? [...new Set([definitionSubject, ...(retryEmpty ? [`"${definitionSubject}"`, ...variants] : [])])]
+  const queryVariants = definitionSubject && retryEmpty
+    ? [...new Set([definitionSubject, `"${definitionSubject}"`, ...variants])]
     : variants;
 
   let lastPayload = null;
@@ -380,9 +381,25 @@ async function searchWebDeep(payload = {}, options = {}) {
 
 export async function searchWeb(payload = {}, options = {}) {
   if (payload?.deepResearch) return searchWebDeep(payload, options);
-  const data = await searchWebOnce(payload, options);
-  const first = data.results?.[0];
-  if (!payload.definitionSubject || !first || payload.crawl === false) return data;
+  let data = await searchWebOnce(payload, options);
+  if (!payload.definitionSubject || !data.results?.length) return data;
+  const subject = payload.definitionSubject;
+  if (options.retryEmpty !== false && !hasMatchingPublisher(data.results, subject)) {
+    // A social post or a third-party story may be all a broad search returned.
+    // Try the exact spelling with a publisher qualifier before treating it as
+    // the best available source. An outage here must retain the earlier lead.
+    try {
+      const publisher = await searchWebOnce({ ...payload, query: `"${subject}" official website` }, {
+        ...options, retryEmpty: false, attemptsPerQuery: 1,
+      });
+      data = { ...data, results: selectDefinitionEvidence([...publisher.results, ...data.results], subject) };
+    } catch (error) {
+      options.signal?.throwIfAborted();
+      if (error?.name === 'AbortError') throw error;
+    }
+  }
+  const first = data.results[0];
+  if (payload.crawl === false || !first) return data;
 
   // A homepage snippet may describe what a company builds without identifying
   // the named product. Read the selected source before synthesizing a definition.
