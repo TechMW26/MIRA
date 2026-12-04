@@ -87,7 +87,7 @@ test('primary chat allocates a full response budget and preserves the real conve
   try {
     await mocked(async (_url, options) => {
       const body = JSON.parse(options.body);
-      assert.equal(body.max_tokens, 8192);
+      assert.equal(Object.hasOwn(body, 'max_tokens'), false);
       assert.deepEqual(body.messages.filter(message => message.role !== 'system'), [
         {role:'user',content:'Our project is a weekend workshop.'},
         {role:'assistant',content:'It will teach pottery.'},
@@ -181,25 +181,25 @@ test('a structured provider refusal also stops when the choice uses a normal fin
   });
 });
 
-test('packs long history before dispatch and still recovers from a smaller upstream context window', async () => {
+test('sends full history to the gateway and packs it only after an explicit legacy format rejection', async () => {
   const sent = [];
   const turns = Array.from({length: 44}, (_, i) => ({role: i % 2 ? 'assistant' : 'user', content: 'Turn ' + i}));
   turns.push({role:'user',content:'What did I ask you to revise?'});
   await mocked(async (_url, options) => {
     const { messages } = JSON.parse(options.body);
     sent.push(messages);
-    if (sent.length === 1) return Response.json({error:{code:'context_length_exceeded'}}, {status:400});
+    if (sent.length === 1) return Response.json({error:'Too big: expected array to have <=30 items'}, {status:400});
     return Response.json({choices:[{message:{content:'The conclusion.'}, finish_reason:'stop'}]});
   }, async () => {
     const result = await POST(new Request('http://localhost/api/chat', {method:'POST', body:JSON.stringify({messages:turns})}));
     assert.equal(result.status, 200);
     assert.equal(sent.length, 2);
-    assert.ok(sent[0].length <= 30);
-    assert.match(sent[0][1].content, /Earlier conversation/);
-    for (const turn of turns) assert.ok(sent[0].some(m => m.content.includes(turn.content)));
+    assert.deepEqual(sent[0].filter(m => m.role !== 'system'), turns);
+    assert.ok(sent[1].length <= 30);
+    assert.match(sent[1][1].content, /Earlier conversation/);
+    for (const turn of turns) assert.ok(sent[1].some(m => m.content.includes(turn.content)));
     assert.deepEqual(sent[1].slice(-3), turns.slice(-3));
     assert.ok(sent[1].length < sent[0].length);
-    assert.match(sent[1].find(m => m.role === 'system').content, /older conversation turns/);
   });
 });
 
@@ -213,6 +213,22 @@ test('a single oversized turn returns an actionable context error without a fall
     assert.equal(result.status, 413);
     assert.equal((await result.json()).code, 'mira_context_length');
     assert.equal(calls, 1);
+  });
+});
+
+test('expanded gateway gets unabridged history, long text and the requested output budget on its first call', async () => {
+  const messages = Array.from({ length: 64 }, (_, i) => ({ role: i % 2 ? 'assistant' : 'user', content: 'Workshop note ' + i }));
+  messages.push({ role: 'user', content: 'Explain this: ' + 'あ'.repeat(32000) });
+  let sent = 0;
+  await mocked(async (_url, options) => {
+    sent++;
+    const body = JSON.parse(options.body);
+    assert.deepEqual(body.messages, messages);
+    assert.equal(body.max_tokens, 12000);
+    return Response.json({choices:[{message:{content:'Workshop summary'},finish_reason:'stop'}]});
+  }, async () => {
+    await requestScriptNinja({ messages, model: 'mira-pro', maxTokens: 12000 });
+    assert.equal(sent, 1);
   });
 });
 

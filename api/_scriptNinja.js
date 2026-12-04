@@ -73,25 +73,38 @@ async function requestCompletion({messages, tools = [], maxTokens, model}, signa
     const { toolExchange, ...original } = message;
     return (message.role === 'user' && nativeReceiptMessages(toolExchange)) || [original];
   });
-  const response = await fetch(SCRIPT_NINJA_URL, {
+  const input = {
+    model: resolveScriptNinjaModel(model),
+    messages: hostTools.length ? [
+      {role: 'system', content: `Available host tools (schemas only): ${JSON.stringify(hostTools)}. Choose at most one tool per turn. Use native function calling for native tools. For a host tool, return exactly [MIRA_TOOL: {"name":"tool.name","arguments":{...}}] using a listed name and valid arguments. Wait for its result before answering.`},
+      ...conversation,
+    ] : conversation,
+    stream: false,
+    ...(Number.isSafeInteger(limit) && limit > 0 ? { max_tokens: limit } : {}),
+    ...(structured.length ? {
+      tools: structured.map(tool => ({ type: 'function', function: { ...tool.function, name: alias(tool.function.name) } })),
+      tool_choice: 'auto',
+    } : {}),
+  };
+  const send = body => fetch(SCRIPT_NINJA_URL, {
     method: 'POST',
-    headers: {Authorization: `Bearer ${key}`, 'Content-Type': 'application/json'},
+    headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
     signal,
-    body: JSON.stringify(fitScriptNinjaRequest({
-      model: resolveScriptNinjaModel(model),
-      messages: hostTools.length ? [
-        {role: 'system', content: `Available host tools (schemas only): ${JSON.stringify(hostTools)}. Choose at most one tool per turn. Use native function calling for native tools. For a host tool, return exactly [MIRA_TOOL: {"name":"tool.name","arguments":{...}}] using a listed name and valid arguments. Wait for its result before answering.`},
-        ...conversation,
-      ] : conversation,
-      stream: false,
-      max_tokens: Number.isSafeInteger(limit) && limit > 0 ? Math.min(limit, 8192) : 8192,
-      ...(structured.length ? {
-        tools: structured.map(tool => ({ type: 'function', function: { ...tool.function, name: alias(tool.function.name) } })),
-        tool_choice: 'auto',
-      } : {}),
-    })),
+    body: JSON.stringify(body),
   });
-  if (!response.ok) throw await readMiraProviderError(response);
+  let response = await send(input);
+  if (!response.ok) {
+    const error = await readMiraProviderError(response);
+    if (!error.legacyRequestLimit) throw error;
+    // Older deployments reject these limits before metering or generation.
+    // Preserve compatibility without constraining a gateway that accepts more.
+    const legacy = fitScriptNinjaRequest({ ...input, max_tokens: Math.min(input.max_tokens || 8192, 8192) });
+    const changedMessages = legacy.messages.length !== input.messages.length
+      || legacy.messages.some((message, index) => message !== input.messages[index]);
+    if (!changedMessages && !(input.max_tokens > 8192)) throw error;
+    response = await send(legacy);
+    if (!response.ok) throw await readMiraProviderError(response);
+  }
   let payload;
   try { payload = await response.json(); } catch {
     const error = new Error('The AI provider returned invalid JSON.');

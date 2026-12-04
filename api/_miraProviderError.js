@@ -23,10 +23,13 @@ export async function readMiraProviderError(response) {
   if ([403, 409].includes(status) && /billing (review|reconciliation)/i.test(detail)) {
     return error('mira_provider_billing', 'The AI provider account requires billing review.', { retryable: false });
   }
-  const messageLimit = /^Too big: expected (?:array to have <=30 items|string to have <=30000 characters)$/i.test(detail);
+  const legacyRequestLimit = [400, 413].includes(status) && (
+    /^Too big: expected (?:array to have <=30 items|string to have <=30000 characters|number to be <=8192)$/i.test(detail)
+    || detail === 'Text and tool definitions exceed 60KB.'
+  );
   const contextLimit = /maximum context length|context (?:window|length) exceeded|input (?:is )?too long/i.test(detail);
-  if (status === 413 || reason === 'context_length_exceeded' || ([400, 422].includes(status) && (messageLimit || contextLimit))) {
-    return error('mira_context_length', 'The current material exceeds the model context window. Please narrow the material needed for this answer.', { status: 413 });
+  if (status === 413 || legacyRequestLimit || reason === 'context_length_exceeded' || ([400, 422].includes(status) && contextLimit)) {
+    return error('mira_context_length', 'The current material exceeds the model context window. Please narrow the material needed for this answer.', { status: 413, legacyRequestLimit });
   }
   if (status === 401) return error('mira_primary_authentication_failed', 'The MIRA API credential is missing or invalid.');
   if (status === 403) return error('mira_provider_access_denied', 'The AI provider denied access to the selected model.');
