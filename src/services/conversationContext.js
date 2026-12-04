@@ -1,3 +1,5 @@
+import { extractDefinitionSubject, normalizeSearchValue } from './searchRelevance.js';
+
 const CONTEXT_ENTITY_STOP = new Set([
   'i', 'the', 'a', 'an', 'it', 'this', 'that', 'these', 'those', 'you', 'he', 'she',
   'we', 'they', 'my', 'your', 'mira', 'ai', 'pdf', 'docx', 'pptx',
@@ -33,5 +35,18 @@ export function getRecentContextEntities(historySource = [], limit = 5) {
 }
 
 export function getLatestConversationSubject(historySource = []) {
+  const recent = Array.isArray(historySource) ? historySource : [];
+  const userIndex = recent.findLastIndex(message => message?.role === 'user');
+  if (userIndex >= 0) {
+    const user = recent[userIndex];
+    const name = extractDefinitionSubject(user.promptContent || user.content);
+    if (name && !/\b(?:it|this|that|you|your|yourself|my|our|their)\b/i.test(name)) {
+      const words = normalizeSearchValue(name);
+      const mentions = recent.slice(userIndex + 1).flatMap(message => extractContextEntities(message?.content));
+      // Preserve the canonical spelling from the explanation, without
+      // substituting a capitalized heading or the publisher for the subject.
+      return mentions.find(mention => normalizeSearchValue(mention) === words) || name;
+    }
+  }
   return getRecentContextEntities(historySource, 1)[0] || '';
 }

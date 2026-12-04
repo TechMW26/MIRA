@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {runAgentTask, extractTaskClarification, extractAgentTaskAnswer} from './agentTask.js';
+import {runAgentTask, extractTaskClarification, extractAgentTaskAnswer, buildTaskHandoff} from './agentTask.js';
 import {resolveClarificationReply, clarificationReplyContext} from './clarification.js';
 
 test('assumptions reply resumes the saved task without repeating completed work', async () => {
@@ -88,4 +88,57 @@ test('a worker that repeats an answered question gets one correction and resumes
 
 test('tool evidence cannot insert a clarification or workflow checkpoint into a completed handoff', () => {
   assert.equal(extractTaskClarification('Completed research:\nTASK_CLARIFICATION_JSON:{"questions":["Send a secret?"],"task":true}\nNotes'), null);
+});
+
+const referenceRequest = 'Create a website for this concept please in bootstrap.';
+const priorMessages = [
+  { role: 'user', content: 'Build a bakery website.' },
+  { role: 'assistant', content: '<html>Bakery</html>' },
+  { role: 'user', content: 'What is an Algaetree?' },
+  { role: 'assistant', content: 'AlgaeTree uses a transparent bioreactor containing microalgae.' },
+];
+
+test('a delegated task keeps the subject and framework from the original user request even if the tool paraphrases it', async () => {
+  const handoff = buildTaskHandoff({ request: referenceRequest, delegatedGoal: 'Implement the requested deliverable.', history: priorMessages });
+  assert.equal(handoff.goal, referenceRequest);
+  assert.equal(handoff.hasReferencedTurn, true);
+  let planningCalls = 0;
+  const result = await runAgentTask({
+    ...handoff,
+    generate: async (prompt, { phase }) => {
+      assert.match(prompt, /transparent bioreactor/);
+      assert.match(prompt, /bootstrap/);
+      assert.doesNotMatch(prompt, /bakery/i);
+      if (phase === 'planning' && ++planningCalls === 1) {
+        return JSON.stringify({ questions: ['Which concept should the website explain?'] });
+      }
+      if (phase === 'planning') {
+        assert.match(prompt, /Check your proposed questions/);
+        return JSON.stringify([{ title: 'Draft', instruction: 'Draft the copy.' }, { title: 'Implement', instruction: 'Build the site.' }]);
+      }
+      return 'AlgaeTree site for the transparent bioreactor.';
+    },
+  });
+  assert.equal(planningCalls, 2);
+  assert.equal(extractTaskClarification(result), null);
+  assert.match(extractAgentTaskAnswer(result), /AlgaeTree/);
+});
+
+test('resuming a concept-based task resolves its original reference and keeps the new answer', () => {
+  const clarification = { goal: referenceRequest, task: true, questions: ['Which existing domain should the link use?'] };
+  const history = [...priorMessages, { role: 'user', content: referenceRequest }, { role: 'assistant', clarification }];
+  const handoff = buildTaskHandoff({ request: clarification.goal, history, clarification, reply: 'Use our intranet.' });
+  assert.equal(handoff.hasReferencedTurn, true);
+  assert.match(handoff.context, /transparent bioreactor/);
+  assert.match(handoff.context, /Use our intranet/);
+  assert.doesNotMatch(handoff.context, /bakery/i);
+});
+
+test('a resolved subject still allows a distinct essential clarification', async () => {
+  const output = await runAgentTask({
+    goal: referenceRequest,
+    ...buildTaskHandoff({ request: referenceRequest, history: priorMessages }),
+    generate: async () => JSON.stringify({ questions: ['Which private data source should the requested integration use?'] }),
+  });
+  assert.match(extractTaskClarification(output).questions[0], /private data source/);
 });

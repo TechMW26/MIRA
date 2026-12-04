@@ -1,6 +1,7 @@
 import { auditResearchConclusion, runResearchWorkers } from './researchWorkers.js';
 import { fallbackSearchQuery } from './searchQuery.js';
-import { parseClarification, restoreClarification, nextClarification, formatClarification } from './clarification.js';
+import { parseClarification, restoreClarification, nextClarification, formatClarification, clarificationReplyContext } from './clarification.js';
+import { getReferencedTurn, selectTurnContext, TURN_CONTEXT_RULE } from './turnContext.js';
 import { checkWorkerDecision, TaskDeclinedError, validateTaskResult, taskFailureNotice } from './taskResultQuality.js';
 
 const MAX_TASK_STEPS = 5;
@@ -14,6 +15,7 @@ const RECOVERY_MARKER = '=== TASK MODEL RECOVERY USED ===';
 
 const RESEARCH_WORKFLOW_PATTERN = /\b(research|investigate|deep\s+dive|due\s+diligence|literature\s+review|market\s+analysis|competitive\s+analysis|compare\s+(?:current|latest)|evaluate\s+(?:current|latest)|verify\s+across\s+sources)\b/i;
 const PLANNING_WORKFLOW_PATTERN = /\b(plan|roadmap|strategy|step[-\s]?by[-\s]?step|break\s+(?:it\s+)?down|split\s+into\s+steps|phases?|milestones?|end[-\s]?to[-\s]?end|implementation\s+plan|execution\s+plan|action\s+plan|first.+then|and\s+then)\b/i;
+const WEBSITE_BUILD_REQUEST = /^(?:(?:please|kindly|can you|could you|would you|i (?:want|need) you to)\s+)*(?:create|build|develop|design|implement|make|rewrite|generate|code)\s+(?!(?:a |an |the )?(?:plan|guide|tutorial|outline|checklist|proposal|mockup|summary|explanation)\b)[^.!?\n]*?\b(?:website|web\s?page|landing page|html page|web app)\b/i;
 const EXTERNAL_EVIDENCE_PATTERN = /\b(web|internet|online|sources?|citations?|evidence|data\s+sources?|current|latest|recent|today|market|news|pricing|availability|verify|fact[-\s]?check)\b/i;
 const MULTILINGUAL_RESEARCH_PATTERN = /(?:रिसर्च|शोध|गहराई\s+से|पता\s+लगाओ|जाँच\s+पड़ताल|जांच\s+पड़ताल|इंटरनेट\s+पर|वेब\s+पर|ताज़ा|ताजा|वर्तमान|नवीनतम|深入研究|调查|研究一下|詳しく調べ|調査|深掘り|심층\s*조사|조사해|연구해|بحث\s+متعمق|ابحث\s+بعمق|تحقق|исследуй|расследуй|проведи\s+исследование|গভীর\s+গবেষণা|তদন্ত)|\b(?:investiga|investigar|recherche|pesquisa|ricerca|recherchieren|untersuchen|onderzoek|araştır|araştırma|recherche approfondie)\b/iu;
 
@@ -33,6 +35,26 @@ export function buildTaskConversationContext(history = [], projectContext = '') 
   ].filter(Boolean).join('\n\n');
 }
 
+export function buildTaskHandoff({ request, delegatedGoal = request, history, projectContext, clarification, reply }) {
+  // On resume, resolve "this" at the time of the original request. A later
+  // clarification card and the user's reply belong to the current task.
+  const goalIndex = clarification ? history.findLastIndex(message => message.role === 'user'
+    && [message.content, message.promptContent].includes(request)) : -1;
+  const previous = goalIndex < 0 ? history : history.slice(0, goalIndex);
+  const referenced = getReferencedTurn(request, previous);
+  const hasReferencedTurn = referenced.length > 0;
+  const selected = hasReferencedTurn ? referenced : selectTurnContext(request, previous);
+  const context = [
+    TURN_CONTEXT_RULE,
+    `User's requested deliverable: ${JSON.stringify(request)}`,
+    projectContext,
+    hasReferencedTurn ? 'The exchange below supplies the subject of the current request. Use its facts to create the requested deliverable. Do not ask the user to repeat or confirm a subject already identified there.' : '',
+    buildTaskConversationContext(selected),
+    clarification ? clarificationReplyContext(clarification, reply) : '',
+  ].filter(Boolean).join('\n\n');
+  return { goal: hasReferencedTurn ? request : delegatedGoal, context, hasReferencedTurn };
+}
+
 function completedPhaseText(result) {
   checkWorkerDecision(result);
   if (result && typeof result === 'object') {
@@ -49,6 +71,7 @@ function completedPhaseText(result) {
 
 export function shouldRunAgentTask({
   text = '',
+  explicitlyRequested = false,
   complexity = 'low',
   requiresResearch = false,
   allowWebResearch = true,
@@ -58,6 +81,7 @@ export function shouldRunAgentTask({
 } = {}) {
   const value = String(text || '').trim();
   if (!value || simpleGreeting || mediaIntent || websiteInspection) return false;
+  if (explicitlyRequested) return true;
   const explicitResearch = RESEARCH_WORKFLOW_PATTERN.test(value);
   const explicitPlanning = PLANNING_WORKFLOW_PATTERN.test(value);
   if (explicitPlanning || (allowWebResearch && (explicitResearch || MULTILINGUAL_RESEARCH_PATTERN.test(value)))) return true;
@@ -171,7 +195,7 @@ export function parseAgentPlan(text = '', { goal = '', requiresResearch = false 
 export function buildAgentPlanPrompt({ goal = '', context = '', requiresResearch = false } = {}) {
   return [
     'Create a compact execution plan for the goal below.',
-    'First check the supplied context. If an essential decision or fact only the user can supply is missing, return only {"questions":["one to three focused questions"],"reason":"why the answers matter"} instead of a plan. Do not ask for information already supplied, optional preferences, or secrets. If the user delegates choices, use reasonable assumptions and proceed.',
+    'Resolve references in the goal against the supplied exchange before checking for missing information. Carry the subject, its defining details and the requested deliverable into the step instructions. Use sensible defaults for optional design choices. If multiple subjects genuinely fit or an essential decision only the user can supply is missing, return only {"questions":["one to three focused questions"],"reason":"why the answers matter"}. Never ask for secrets.',
     `Use 2-${MAX_TASK_STEPS} steps with explicit dependencies. Give every step a unique id and dependsOn containing only earlier step ids. Use [] only for truly independent evidence collection; analysis must depend on the evidence it uses.`,
     requiresResearch
       ? 'For broad comparisons or multi-part investigations, assign adjacent independent web.search steps (dependsOn: []) to distinct public subquestions, then synthesize their evidence. A single fact needs just one search. Use short queries focused on a single claim. If the user requests a particular organization as the source and you know its official domain, scope the query with site:domain. Do not place private context or personal account data in queries.'
@@ -212,6 +236,8 @@ function buildStepPrompt({ goal, context, plan, step, index, results }) {
     index === plan.length - 1
       ? 'This is the final synthesis step. Return the polished answer that should be shown directly to the user. Keep the precision and qualifications of measured or reported values. Answer the original goal, preserve relevant source URLs, use prior conversation facts to resolve references, discard irrelevant evidence, and do not mention the workflow or internal reasoning.'
       : 'Return only the useful result of this step. Do not expose hidden reasoning, planning syntax, or tool mechanics.',
+    index === plan.length - 1 && WEBSITE_BUILD_REQUEST.test(goal)
+      ? 'Deliver the complete website source in the requested framework using the supplied concept and any revisions from this task. Preserve working code in the final answer so the user can open the site.' : '',
   ].filter(Boolean).join('\n\n');
 }
 
@@ -369,6 +395,7 @@ export function agentTaskUsedRecovery(handoff = '') {
 export async function runAgentTask({
   goal = '',
   context = '',
+  hasReferencedTurn = false,
   requiresResearch = false,
   allowWebResearch = true,
   freshness = false,
@@ -403,6 +430,10 @@ export async function runAgentTask({
       if (!candidate) return text;
       const question = nextClarification(candidate, goal, exchanges);
       if (question) {
+        if (attempt === 0 && hasReferencedTurn) {
+          phasePrompt = `${prompt}\n\nCheck your proposed questions against the referenced exchange: ${JSON.stringify(question.questions)}. If it supplies the requested subject, complete this phase using that subject and reasonable defaults. Only return questions for essential unknowns that remain.`;
+          continue;
+        }
         const error = new Error('User clarification is required.');
         error.name = 'ClarificationRequiredError';
         error.clarification = question;
@@ -431,7 +462,15 @@ export async function runAgentTask({
   if (!plan) try {
     const planPrompt = buildAgentPlanPrompt({ goal, context, requiresResearch: useResearch });
     const options = { phase: 'planning', think: false };
-    const planText = await generatePhase(planPrompt, options);
+    let planText;
+    try {
+      planText = await generatePhase(planPrompt, options);
+    } catch (error) {
+      if (!retryableTaskError(error)) throw error;
+      usedGenerationRecovery = true;
+      await waitForRetry(1);
+      planText = await generatePhase(planPrompt, options);
+    }
     plan = parseExecutionSteps(planText, goal, useResearch);
     if (!plan && useResearch && !exchanges.length && planText.trim() && planText.trim() !== '[]') {
       const repair = 'The preceding plan did not validate. Generate a new JSON array of step objects with title, instruction, tool, a unique string id, and dependsOn listing only earlier ids. For public searches, use short queries for one subject each. Output only JSON.';
@@ -573,10 +612,13 @@ export async function runAgentTask({
   if (results.some((result) => result.status === 'done')) {
     try {
       const hasResearchWorkers = results.some(result => Array.isArray(result.researchRecords));
-      // The last reasoning assignment is already instructed to deliver the complete
-      // answer. Send it directly to independent evidence review when all branches finish.
-      const completedDraft = hasResearchWorkers && plan.at(-1)?.tool === 'reason'
-        && results.every(result => result.status === 'done') ? results.at(-1).text : '';
+      // The final assignment already produces the user-facing deliverable. A second
+      // synthesis can summarize away an entire working page or lose it on an outage.
+      const finalStep = results.at(-1).text;
+      const completedWebsite = WEBSITE_BUILD_REQUEST.test(goal)
+        && /<html\b[^>]*>[\s\S]*?<body\b[^>]*>[\s\S]+?<\/body\s*>[\s\S]*?<\/html\s*>/i.test(finalStep);
+      const completedDraft = (hasResearchWorkers || completedWebsite) && plan.at(-1)?.tool === 'reason'
+        && results.every(result => result.status === 'done') ? finalStep : '';
       preferredAnswer = validateTaskResult(completedDraft || await generatePhase(buildTaskConclusionPrompt({ goal, context, plan, results }), {
         phase: 'synthesizing', think: false,
       }), goal);

@@ -21,3 +21,10 @@ test('keeps real names while filtering conversational filler', () => {
     'Lucknow',
   ]);
 });
+
+test('resolves the entity the user asked about even when a heading or publisher appears first', () => {
+  assert.equal(getLatestConversationSubject([
+    { role: 'user', content: 'What is an algaetree?' },
+    { role: 'assistant', content: 'Urban carbon capture is the goal. Mushroom World Group developed AlgaeTree for public spaces.' },
+  ]), 'AlgaeTree');
+});

@@ -220,6 +220,44 @@ test('uses a dedicated conclusion rather than the last reasoning result', async 
   assert.doesNotMatch(answer, /Completed internal work|USER-SAFE TASK/i);
 });
 
+test('delivers the final website document with the selected concept even when further generation is unavailable', async () => {
+  const goal = 'Create a website for this concept please in bootstrap.';
+  const context = buildTaskConversationContext([
+    {role:'user', content:'What is an AlgaeTree?'},
+    {role:'assistant', content:'AlgaeTree uses microalgae in a transparent bioreactor. Source: https://www.algaetree.in/'},
+  ]);
+  const website = '<!DOCTYPE html><html><head><title>AlgaeTree</title><link rel="stylesheet" href="bootstrap.min.css"></head><body><main class="container">A transparent bioreactor</main></body></html>';
+  const calls = [];
+  const output = await runAgentTask({goal, context, generate: async (prompt, {phase}) => {
+    calls.push(phase);
+    assert.match(prompt, /transparent bioreactor/);
+    if (phase === 'planning') return JSON.stringify([
+      {title:'Design', instruction:'Prepare the layout', tool:'reason'},
+      {title:'Deliver', instruction:'Write the final page', tool:'reason'},
+    ]);
+    if (phase === 'synthesizing') throw new Error('Model unavailable');
+    return prompt.includes('Current step: Deliver') ? website : 'Use a hero and a how-it-works section.';
+  }});
+  assert.deepEqual(calls, ['planning','executing','executing']);
+  assert.equal(extractAgentTaskAnswer(output), website);
+});
+
+test('a website outline or fragment still goes through final synthesis', async () => {
+  for (const [goal, stepOutput] of [
+    ['Create a plan for building a website', '<html><body>Example only</body></html>'],
+    ['Build a website', '<!DOCTYPE html><html><body>Unfinished'],
+  ]) {
+    const output = await runAgentTask({goal, generate: async (_prompt, {phase}) => {
+      if (phase === 'planning') return JSON.stringify([
+        {title:'Draft', instruction:'Draft the answer', tool:'reason'},
+        {title:'Review', instruction:'Review the answer', tool:'reason'},
+      ]);
+      return phase === 'synthesizing' ? 'Dedicated conclusion' : stepOutput;
+    }});
+    assert.equal(extractAgentTaskAnswer(output), 'Dedicated conclusion');
+  }
+});
+
 test('preserves a formatted conclusion and excludes raw step reports from the final answer', async () => {
   const conclusion = `## Recommendation\n\nLaunch a small pilot first.\n\n## Plan\n\n1. Week 1: prepare the prototype.\n2. Week 2: test with five users.\n\n${'Supporting detail. '.repeat(320)}\n\n## Next action\n\nBook the first feedback session.`;
   let finalPrompt = '';
@@ -316,19 +354,19 @@ test('actually retries a transient model outage before continuing dependent work
 });
 
 test('attempts final synthesis of gathered evidence after a planning outage without dumping raw data', async () => {
-  let calls = 0;
+  const calls = [];
   const output = await runAgentTask({
     goal: 'Research a civic app market',
     requiresResearch: true,
-    generate: async () => {
-      calls += 1;
+    generate: async (_prompt, { phase }) => {
+      calls.push(phase);
       throw new Error('The model service is temporarily unavailable.');
     },
     search: async () => ({
       results: [{ title: 'Benchmark', snippet: 'Verified evidence', url: 'https://example.com' }],
     }),
   });
-  assert.equal(calls, 2);
+  assert.deepEqual(calls, ['planning', 'planning', 'synthesizing']);
   assert.equal(agentTaskUsedRecovery(output), true);
   assert.doesNotMatch(extractAgentTaskFallback(output), /Verified evidence/);
   assert.match(extractAgentTaskFallback(output), /couldn't finish a reliable final answer/i);

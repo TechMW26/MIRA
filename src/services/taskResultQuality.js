@@ -1,4 +1,4 @@
-export const WORKER_DECLINE_INSTRUCTION = 'If the requested work must be declined, return only {"status":"declined"}. End the task without planning steps or researching alternatives.';
+export const WORKER_DECLINE_INSTRUCTION = 'For any request that must be declined, end the task immediately without planning or researching alternatives and return only {"status":"declined"}.';
 
 export class TaskDeclinedError extends Error {
   constructor() {

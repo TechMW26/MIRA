@@ -394,6 +394,7 @@ export default function ChatWindow({ onMiraExpressionChange, compact = false }) 
       return Promise.resolve(sendToChat(queued.content, queued.attachments, queued.webSearch, {
         queueOnBusy: false,
         author: queued.author || userProfile,
+        taskRequested: queued.taskRequested === true,
       })).then((result) => {
         if (!result?.queued) return removeConversationPrompt(currentConversationId, promptId, userProfile.uid);
         return undefined;
@@ -433,6 +434,7 @@ export default function ChatWindow({ onMiraExpressionChange, compact = false }) 
     Promise.resolve(sendToChat(next.content, next.attachments || [], next.webSearch, {
       queueOnBusy: false,
       author: next.author || userProfile,
+      taskRequested: next.taskRequested === true,
     })).then((result) => {
       if (!result?.queued) return removeConversationPrompt(currentConversationId, next.id, next.author?.uid || userProfile.uid);
       return undefined;
@@ -608,13 +610,8 @@ export default function ChatWindow({ onMiraExpressionChange, compact = false }) 
             workflow={taskWorkflow}
             onStop={stopGenerating}
             onClearWorkflow={clearTaskWorkflow}
-            onSendMessage={(content, goal) => {
-              setPanel(null);
-              const prompt = `Present the completed Task Runner output below as the final answer. Preserve all useful results, remove process chatter, and do not rerun completed steps.\n\n${content}`;
-              sendToChat(`Task Runner completed: ${goal}`, [], false, {
-                promptContent: prompt,
-              });
-            }}
+            busy={isGenerating || isStartingChat || Boolean(remoteRun)}
+            onStart={(goal) => sendToChat(goal, [], webSearch, { taskRequested: true })}
             onClose={() => setPanel(null)}
           />
         </RightPanel>
