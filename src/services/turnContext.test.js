@@ -40,3 +40,8 @@ test('failed HTML stays in task details and blocks dependent reasoning or conclu
   assert.equal(prompts.filter(p=>p.phase==='synthesizing').length,0);
   assert.match(output,/dependent work was not executed/);
 });
+
+test('a philosophical follow-up preserves the idea introduced by MIRA in the relevant exchange', () => {
+  const exchange = [{role:'user', content:'Do you believe in the theory?'}, {role:'assistant', content:'I would treat a belief as a commitment I could revise if another explanation made better predictions.'}];
+  assert.deepEqual(selectTurnContext('How is it to be made possible for you to get a belief system?', [...history, ...exchange]), exchange);
+});

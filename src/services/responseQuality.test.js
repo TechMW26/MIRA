@@ -15,43 +15,19 @@ const yachtSearch = {
   }],
 };
 
-test('rejects a grounded refusal when relevant evidence exists', () => {
-  const result = assessResponseQuality({
-    answer: 'The provided search results do not contain this information, so I cannot answer.',
-    userQuery: 'What is the most expensive yacht in India?',
-    searchQuery: 'most expensive yacht in India',
-    searchData: yachtSearch,
-  });
-  assert.equal(result.ok, false);
-  assert.ok(result.reasons.includes('unjustified-grounded-refusal'));
+test('retrieval success does not prove the requested fact', () => {
+  const check = answer => assessResponseQuality({ answer, userQuery: 'Who owns Amevi now?', searchData: yachtSearch });
+  assert.equal(check('I cannot verify current ownership. The article names an owner but gives no date.').ok, true);
+  assert.deepEqual(check('The search returned no results.').reasons, ['incorrect-retrieval-status']);
+  assert.equal(check('I am Mira. I cannot browse the internet.').ok, false);
 });
 
-test('rejects a lite-style claim that relevant search evidence was missing', () => {
-  const result = assessResponseQuality({
-    answer: 'I couldn’t find any information about an "Algae tree" in the provided search results.',
-    userQuery: 'Tell me something about the Algae tree',
-    searchQuery: 'Algae tree',
-    searchData: {
-      results: [{
-        title: 'India installs its first Algae Tree in Bhopal',
-        snippet: 'The structure uses microalgae to capture carbon dioxide.',
-        url: 'https://example.com/algae-tree',
-      }],
-    },
-  });
-  assert.equal(result.ok, false);
-  assert.ok(result.reasons.includes('unjustified-grounded-refusal'));
-  assert.ok(result.reasons.includes('search-process-meta-answer'));
-});
-
-test('rejects irrelevant identity and capability disclaimers', () => {
-  const result = assessResponseQuality({
-    answer: 'I am Mira. I cannot browse because my training data has a knowledge cutoff.',
-    userQuery: 'What is the most expensive yacht in India right now?',
-  });
-  assert.equal(result.ok, false);
-  assert.ok(result.reasons.includes('irrelevant-identity-introduction'));
-  assert.ok(result.reasons.includes('false-capability-denial'));
+test('rejects a pasted snippet while allowing short, translated or paraphrased answers', () => {
+  const snippet = 'The community submitted three different proposals for the library, including a room for public workshops.';
+  const check = answer => assessResponseQuality({ answer, userQuery: 'How many proposals?', searchData: {results: [{title:'Library proposals', snippet}]} });
+  assert.deepEqual(check(snippet).reasons, ['copied-search-snippet']);
+  assert.equal(check('Three.').ok, true);
+  assert.equal(check('तीन प्रस्ताव आए थे।').ok, true);
 });
 
 test('accepts a MIRA self-description when the user asks for it', () => {

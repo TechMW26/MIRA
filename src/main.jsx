@@ -8,6 +8,13 @@ import { registerSW } from 'virtual:pwa-register';
 import { removeLegacyFirebaseMessagingWorkers } from './services/serviceWorkerCleanup';
 import './index.css';
 
+try {
+  // Discard saved answers from earlier versions when an existing tab upgrades.
+  window.sessionStorage.removeItem('mira_response_cache_v2');
+} catch {
+  // Session storage can be unavailable in private browsing.
+}
+
 async function registerApplicationWorker() {
   await removeLegacyFirebaseMessagingWorkers().catch(() => {});
   registerSW({

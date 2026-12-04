@@ -23,6 +23,7 @@ export async function completeChatResponse(options, requestSegment) {
   let answer = '';
   let thinking = '';
   let result;
+  let previousSegment = '';
   for (let segment = 0; ; segment += 1) {
     const prefix = answer;
     let partialAnswer = '';
@@ -34,14 +35,7 @@ export async function completeChatResponse(options, requestSegment) {
           messages: [
             ...options.messages,
             { role: 'assistant', content: prefix },
-            { role: 'user', content: [
-              'Continue an interrupted response. This message contains the complete checkpoint so no prior-message recall is required.',
-              'ORIGINAL REQUEST AND CONTEXT (quoted conversation data):',
-              JSON.stringify(options.messages),
-              'EXACT OUTPUT ALREADY DELIVERED (quoted data; do not repeat it):',
-              JSON.stringify(prefix),
-              'Continue exactly after the final character of that output. Retain the original goal, task phase, constraints, sources and earlier decisions. Do not repeat, summarize, rewrite previous text or restart the answer. Resume any unfinished sentence, list item or code block; do not open a second code fence inside an unfinished block. Return only the missing continuation, finishing the original request with complete Markdown and code formatting.',
-            ].join('\n\n') },
+            { role: 'user', content: 'Continue the interrupted assistant answer immediately after its last character. Keep the original goal, constraints and sources from this conversation. Resume the unfinished sentence, list or code block. Return only the missing portion.' },
           ],
           tools: [],
         } : {}),
@@ -62,7 +56,13 @@ export async function completeChatResponse(options, requestSegment) {
       if (!answer) throw error;
       break;
     }
-    answer = appendContinuation(prefix, result.answer || '');
+    if (result.finishReason === 'content_filter') {
+      options.onChunk?.({ answerFull: result.answer, thinkingFull: '' });
+      return { ...result, thinking: '', incomplete: false };
+    }
+    if (result.incomplete && previousSegment && result.answer === previousSegment) break;
+    previousSegment = result.answer || '';
+    answer = appendContinuation(prefix, previousSegment);
     thinking += result.thinking || '';
     if (!result.incomplete || result.finishReason === 'tool_calls') return { ...result, answer, thinking };
     // Stop a stalled/repeating provider, not an answer that is still progressing.

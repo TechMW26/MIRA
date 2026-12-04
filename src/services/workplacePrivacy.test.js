@@ -43,8 +43,8 @@ test('actual chat/voice dispatch gates private tools and avoids automatic memory
   for (const name of ['TALIO_CONTEXT', 'TALIO_ACTION', 'TALIO_ACTIVITY', 'TALIO_RECEIPT']) assert.ok(source.includes('TOOL_NAMES.' + name));
   assert.match(source, /allowWorkplace: !isActingForAnotherUser/);
   assert.match(source, /if \(isWorkplaceChat\(convId\)\) return;/);
-  assert.match(source, /const autoSearchEligible =\s*!isWorkplaceChat\(convId\)/);
-  assert.match(source, /cacheKey\s*&& !isWorkplaceChat\(convId\)/);
+  assert.match(source, /const autoSearchEligible =[^;]*!isWorkplaceChat\(convId\)/);
+  assert.doesNotMatch(source, /(?:get|set)CachedResponse\s*\(/);
   assert.match(source, /isWorkplaceChat\(convId\) \? 'Your private Talio reply/);
 });
 test('private history opens in bounded batches rather than one authorization request per message', async () => {

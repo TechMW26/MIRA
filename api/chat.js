@@ -105,16 +105,36 @@ function waitForMiraRetry(signal) {
   });
 }
 
+// Only shorten earlier exchanges after the provider rejects the actual input.
+function reduceEarlierTurns(body) {
+  const turns = body.messages.flatMap((message, index) => message.role === 'user' ? [index] : []);
+  if (turns.length <= 2) return null;
+  const start = turns[Math.min(turns.length - 2, Math.ceil(turns.length / 2))];
+  return {
+    ...body,
+    systemPrompt: (body.systemPrompt || '') + '\nSome older conversation turns did not fit the model context window. If a missing detail matters, ask for it.',
+    messages: body.messages.slice(start),
+  };
+}
+
 async function requestMiraPrimary(body, signal) {
+  let input = body;
   let lastError;
   for (let attempt = 1; attempt <= MIRA_PRIMARY_ATTEMPTS; attempt += 1) {
     try {
-      const response = await miraChatResponse(body, signal);
+      const response = await miraChatResponse(input, signal);
       response.headers.set('X-Mira-Primary-Attempts', String(attempt));
       return response;
     } catch (error) {
       lastError = error;
       error.primaryAttempts = attempt;
+      if (error.code === 'mira_context_length' && attempt < MIRA_PRIMARY_ATTEMPTS) {
+        const shorter = reduceEarlierTurns(input);
+        if (shorter) {
+          input = shorter;
+          continue;
+        }
+      }
       if (!isMiraFallbackEligible(error) || attempt >= MIRA_PRIMARY_ATTEMPTS) throw error;
       await waitForMiraRetry(signal);
     }
@@ -162,14 +182,14 @@ function jsonResponse(payload, status = 200) {
   });
 }
 
-function normalizeMessages(messages = [], systemPrompt = '', requestClass = 'chat', includeIdentityPrimer = true) {
+function normalizeMessages(messages = [], systemPrompt = '', requestClass = 'chat', includeIdentityPrimer = true, nativeHistory = false) {
   const normalized = (Array.isArray(messages) ? messages : [])
-    .slice(-40)
-    .map((message) => ({
+    .map(message => ({
       role: ALLOWED_ROLES.has(message?.role) ? message.role : 'user',
       content: typeof message?.content === 'string' ? message.content : String(message?.content || ''),
+      ...(nativeHistory && message?.role === 'user' && message.toolExchange ? { toolExchange: message.toolExchange } : {}),
     }))
-    .filter((message) => message.content.trim());
+    .filter(message => message.content.trim());
 
   const withoutSystem = normalized.filter((message) => message.role !== 'system');
   if (requestClass === 'task') {
@@ -267,7 +287,7 @@ export async function deepSeekChatResponse(body, signal, { recovery = '' } = {})
 export async function miraChatResponse(body, signal, { recovery = '' } = {}) {
   if (scriptNinjaConfigured()) {
     const result = await requestScriptNinja({
-      messages: normalizeMessages(body?.messages, body?.systemPrompt, body?.requestClass, false),
+      messages: normalizeMessages(body?.messages, body?.systemPrompt, body?.requestClass, false, true),
       tools: sanitizeTools(body?.tools), maxTokens: body?.max_tokens, signal, model: body?.model,
     });
     return new Response(`${JSON.stringify(result)}\n`, {status: 200, headers: {
@@ -571,6 +591,8 @@ export async function POST(req) {
       } catch (error) {
         if (controller.signal.aborted || req.signal?.aborted) throw error;
         if (!isMiraFallbackEligible(error)) {
+          if (error.code === 'mira_context_length') return finishEarlyResponse(jsonResponse({error: error.message, code: error.code}, 413));
+          if (error.code === 'mira_invalid_tool_call') return finishEarlyResponse(jsonResponse({ error: error.message, code: error.code }, 422));
           return finishEarlyResponse(miraConfigurationError(error));
         }
         miraUnavailableUntil = Date.now() + MIRA_FAILURE_COOLDOWN_MS;

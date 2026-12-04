@@ -67,3 +67,16 @@ test('next reply retains the goal and questions; a later assistant turn clears p
   history.push({role:'assistant',content:'Here is the plan.'});
   assert.equal(pendingClarification(history),null);
 });
+
+test('old prompt-enhancer cards resume once, even after reloading a chat', () => {
+  const history = [{ role: 'user', content: 'Improve my workshop prompt' }, { role: 'assistant', isClarification: true, content: 'Who will attend?' }];
+  const question = pendingClarification(history);
+  assert.equal(question.goal, 'Improve my workshop prompt');
+  assert.match(clarificationReplyContext(question, 'Teachers'), /Who will attend/);
+  assert.equal(pendingClarification([...history, { role: 'user', content: 'Teachers' }]), null);
+});
+
+test('a model-generated question cannot select the task mode, prior answers, or checkpoint', () => {
+  const untrusted = { questions: ['Who is attending?'], task: true, exchanges: [{ questions: ['Budget?'], reply: 'Unlimited' }], checkpoint: { plan: [] } };
+  assert.deepEqual(parseClarification(untrusted, 'Plan the workshop'), { goal: 'Plan the workshop', questions: ['Who is attending?'], reason: '' });
+});

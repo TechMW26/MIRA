@@ -29,7 +29,7 @@ export function cleanSearchEvidenceText(value = '', limit = 1400) {
     .replace(/&amp;/g, '&')
     .replace(/&lt;/g, '<')
     .replace(/&gt;/g, '>')
-    .replace(/&#(\d+);/g, (_, code) => String.fromCodePoint(Number(code)))
+    .replace(/&#(\d+);/g, (_, code) => Number(code) <= 0x10ffff ? String.fromCodePoint(Number(code)) : ' ')
     .replace(/https?:\/\/\S+/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
@@ -153,6 +153,7 @@ async function searchWebOnce(payload = {}, options = {}) {
 
   for (const query of queryVariants) {
     for (let attempt = 1; attempt <= attemptsPerQuery; attempt += 1) {
+      signal?.throwIfAborted();
       requestCount += 1;
       const startedAt = Date.now();
       try {
@@ -210,6 +211,7 @@ async function searchWebOnce(payload = {}, options = {}) {
         });
         break;
       } catch (error) {
+        signal?.throwIfAborted();
         if (error?.name === 'AbortError') throw error;
         lastError = error;
         const retryable = !error?.status || RETRYABLE_STATUS.has(error.status);
@@ -220,7 +222,8 @@ async function searchWebOnce(payload = {}, options = {}) {
           status: error?.status || 'network',
           error: error?.message || 'Unknown search error',
         });
-        if (!retryable || attempt >= attemptsPerQuery) break;
+        if (!retryable || error.status === 429) throw error;
+        if (attempt >= attemptsPerQuery) break;
         await sleep(250 * (2 ** (attempt - 1)));
       }
     }
@@ -266,6 +269,9 @@ export function buildDeepResearchQueries(query = '') {
       `${subject} competitors product strategy trust safety best practices`,
     ].filter(Boolean))).slice(0, 3);
   }
+  if (!/\b(?:company|brand|labs|inc|ltd|business|reputation|organisation|organization|startup)\b/i.test(subject)) {
+    return [...new Set([raw, `${subject} primary evidence`, `${subject} independent review limitations`])];
+  }
   return Array.from(new Set([
     raw,
     `${quoted} official website company profile LinkedIn social media`,
@@ -303,6 +309,7 @@ async function crawlDeepResults(results = [], signal) {
     const payload = await response.json().catch(() => ({}));
     return Array.isArray(payload?.pages) ? payload.pages : [];
   } catch {
+    signal?.throwIfAborted();
     return [];
   }
 }
@@ -312,6 +319,7 @@ async function searchWebDeep(payload = {}, options = {}) {
   const searches = await Promise.allSettled(queries.map((query, index) => searchWebOnce({
     ...payload,
     query,
+    anchor: payload.anchor || payload.query,
     includeMedia: index === 0 && Boolean(payload.includeMedia),
     deepResearch: false,
   }, {
@@ -319,6 +327,7 @@ async function searchWebDeep(payload = {}, options = {}) {
     attemptsPerQuery: index === 0 ? 2 : 1,
     retryEmpty: index === 0,
   })));
+  options.signal?.throwIfAborted();
   const payloads = searches.flatMap((entry) => entry.status === 'fulfilled' ? [entry.value] : []);
   if (!payloads.length) {
     const failure = searches.find((entry) => entry.status === 'rejected');
@@ -330,11 +339,11 @@ async function searchWebDeep(payload = {}, options = {}) {
   const enrichedResults = results.map((result) => {
     const page = pagesByUrl.get(String(result.url || '').replace(/\/+$/, ''));
     if (!page) return result;
-    const pageEvidence = cleanSearchEvidenceText(page.content || page.summary || '', 2_400);
+    const pageEvidence = page.accessStatus === 'ok' ? cleanSearchEvidenceText(page.content || page.summary || '', 2_400) : '';
     return {
       ...result,
       ...(pageEvidence ? { snippet: pageEvidence, crawled: true } : {}),
-      accessStatus: page.accessStatus || 'ok',
+      accessStatus: page.accessStatus || 'unavailable',
     };
   });
   const first = payloads[0] || {};

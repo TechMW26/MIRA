@@ -2,9 +2,9 @@ import { isSearchResultRelevant } from './webSearch.js';
 import { isAssistantIdentityQuestion } from './contextPolicy.js';
 
 const IDENTITY_QUESTION_RE = /\b(who (?:made|built|created|powers) you|what model)\b/i;
-const UNJUSTIFIED_REFUSAL_RE = /\b(?:i (?:cannot|can['’]?t|couldn['’]?t|am unable to|do not have|don['’]?t have)|unable to answer|cannot answer|can['’]?t answer|couldn['’]?t answer)\b/i;
-const SEARCH_META_RE = /\b(?:(?:the |these )?(?:provided )?search results?\s+(?:do not|don['’]?t|did not|didn['’]?t|only|contain|focus|discuss|provided)|(?:i\s+)?couldn['’]?t find (?:any )?(?:relevant )?(?:information|details|evidence)[^.!?]{0,80}(?:provided )?search results?)\b/i;
-const ACCESS_DENIAL_RE = /\b(?:no access to|cannot access|can't access|cannot browse|can't browse|knowledge cut[- ]?off|training data)\b/i;
+// Results being present proves retrieval succeeded, not that a claim is verified.
+const EMPTY_RETRIEVAL_CLAIM_RE = /\b(?:search (?:returned|produced|yielded) (?:zero|no) results|no (?:search )?results (?:were (?:returned|provided)|came back))\b/i;
+const ACCESS_DENIAL_RE = /\bI (?:cannot|can['’]?t|am unable to) (?:browse|search) (?:the (?:web|internet)|online)\b/i;
 
 function normalizeRepetitionBlock(value = '') {
   return String(value || '')
@@ -52,18 +52,6 @@ export function removeResponseRepetition(answer = '') {
   return kept.join('\n\n').trim();
 }
 
-function meaningfulTokens(value = '') {
-  const stop = new Set([
-    'the', 'a', 'an', 'of', 'to', 'for', 'in', 'on', 'with', 'and', 'or', 'is',
-    'are', 'was', 'were', 'what', 'who', 'where', 'when', 'why', 'how', 'which',
-    'most', 'latest', 'current', 'today', 'right', 'now', 'please', 'about',
-  ]);
-  return Array.from(new Set(
-    String(value || '').toLowerCase().replace(/[^a-z0-9\s]/g, ' ').split(/\s+/)
-      .filter((word) => word.length >= 3 && !stop.has(word))
-  ));
-}
-
 export function assessResponseQuality({
   answer = '',
   userQuery = '',
@@ -76,23 +64,16 @@ export function assessResponseQuality({
   const evidenceRelevant = grounded && isSearchResultRelevant(searchData, searchQuery || userQuery);
   const identityRequested = isAssistantIdentityQuestion(userQuery) || IDENTITY_QUESTION_RE.test(userQuery);
 
-  if (text.length < 12) reasons.push('answer-too-short');
+  if (!text) reasons.push('empty-answer');
   if (!identityRequested && /^\s*i(?:'m| am) mira\b/i.test(text)) {
     reasons.push('irrelevant-identity-introduction');
   }
-  if (ACCESS_DENIAL_RE.test(text)) reasons.push('false-capability-denial');
-  if (grounded && evidenceRelevant && UNJUSTIFIED_REFUSAL_RE.test(text)) {
-    reasons.push('unjustified-grounded-refusal');
-  }
-  if (grounded && evidenceRelevant && SEARCH_META_RE.test(text)) {
-    reasons.push('search-process-meta-answer');
-  }
-  const queryTokens = meaningfulTokens(userQuery);
-  if (!identityRequested && text.length >= 40 && queryTokens.length) {
-    const lower = text.toLowerCase();
-    const overlap = queryTokens.filter((token) => lower.includes(token)).length;
-    if (overlap === 0) reasons.push('answer-off-topic');
-  }
+  if (grounded && ACCESS_DENIAL_RE.test(text)) reasons.push('false-capability-denial');
+  if (grounded && EMPTY_RETRIEVAL_CLAIM_RE.test(text)) reasons.push('incorrect-retrieval-status');
+  const normalized = normalizeRepetitionBlock(text);
+  if (grounded && normalized.length >= 80 && searchData.results.some(row =>
+    normalizeRepetitionBlock(row.snippet) === normalized
+  )) reasons.push('copied-search-snippet');
 
   return {
     ok: reasons.length === 0,
@@ -116,9 +97,7 @@ export function buildQualityCorrectionPrompt({
     'Write like a thoughtful human: natural wording, varied sentence length, plain language, and no canned AI filler or repetitive conclusion.',
     'Never use an em dash. Rewrite with normal punctuation or a new sentence.',
     'Use the supplied REAL-TIME WEB SEARCH DATA when present, but do not print numeric citation markers such as [1] or [1, 2]. Source provenance is rendered separately by the host.',
-    'Read the source titles and snippets literally. If they name the same entity as the user query, the evidence is relevant; synthesize it instead of claiming nothing was found.',
-    'Extract at least two concrete facts from relevant evidence before concluding.',
-    'Do not discuss your knowledge, training, browsing ability, search process, missing data, or identity unless the user explicitly asks.',
+    'Assess which claims the evidence actually supports. A matching title may still leave the requested fact unknown. Explain any uncertainty that materially changes the answer. Keep the original question in focus.',
     'Do not summarize irrelevant search results. Ignore irrelevant evidence.',
     freshnessRequested
       ? 'The user asked for current information: use the newest relevant dated evidence and state the exact evidence date.'

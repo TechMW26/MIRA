@@ -414,7 +414,7 @@ export async function POST(request) {
           {role: 'system', content: String(body.systemPrompt || 'Assist with the coding workspace.')},
           ...(Array.isArray(body.messages) ? body.messages : []),
         ], tools: Array.isArray(body.tools) ? body.tools : [], maxTokens: body.maxTokens, signal: controller.signal, model: body.model});
-        return json({suggestion: result.message.content || '', model: result.model, finishReason: result.done_reason});
+        return json({suggestion: result.message.content || '', ...(result.message.tool_calls?.length ? { toolCalls: result.message.tool_calls } : {}), model: result.model, finishReason: result.done_reason});
       }
       const result = desktopRequest ? await requestDesktopChat({
         messages: body.messages,

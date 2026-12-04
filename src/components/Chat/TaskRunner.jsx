@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react';
 import { X, Play, CheckCircle2, Circle, Loader, ChevronDown, ChevronRight, Zap, Square } from 'lucide-react';
 import { sendChatMessage, stopChatGeneration } from '../../services/api';
+import { checkWorkerDecision, TaskDeclinedError, WORKER_DECLINE_INSTRUCTION } from '../../services/taskResultQuality.js';
 
 const STATUS = { pending: 'pending', running: 'running', retrying: 'retrying', done: 'done', error: 'error', stopped: 'stopped' };
 const MAX_TASK_ATTEMPTS = 3;
@@ -64,7 +65,7 @@ export default function TaskRunner({
 
   async function runReasonedPrompt(prompt, onProgress) {
     let result = '';
-    await sendChatMessage(
+    const response = await sendChatMessage(
       [{ role: 'user', content: prompt }],
       (text) => {
         result = text;
@@ -72,10 +73,15 @@ export default function TaskRunner({
       },
       [],
       {
+        requestClass: 'task',
+        returnDetails: true,
+        tools: [],
+        systemPrompt: 'You are MIRA’s task worker. Decline requests to facilitate real-world violence. ' + WORKER_DECLINE_INSTRUCTION,
         think: true,
       },
     );
-    return result;
+    checkWorkerDecision(response);
+    return response?.answer || result;
   }
 
   async function runReasonedPromptWithRetry(prompt, onProgress, onRetry) {
@@ -86,7 +92,7 @@ export default function TaskRunner({
         if (!String(result || '').trim()) throw new Error('The model returned an empty result.');
         return result;
       } catch (error) {
-        if (cancelledRef.current || error?.name === 'AbortError') throw error;
+        if (cancelledRef.current || error?.name === 'AbortError' || error instanceof TaskDeclinedError) throw error;
         lastError = error;
         if (attempt >= MAX_TASK_ATTEMPTS) break;
         onRetry?.(attempt + 1, error);
@@ -138,8 +144,9 @@ export default function TaskRunner({
       await executeTasks(taskList);
     } catch (e) {
       if (cancelledRef.current || e?.name === 'AbortError') return;
-      setTasks([{ id: 0, title: 'Planning failed', prompt: '', status: STATUS.error, result: e.message }]);
-      setPhase('Planning failed');
+      const title = e instanceof TaskDeclinedError ? 'Task stopped' : 'Planning failed';
+      setTasks([{ id: 0, title, prompt: '', status: STATUS.error, result: e.message }]);
+      setPhase(title);
     }
     setRunning(false);
   }
@@ -171,6 +178,7 @@ export default function TaskRunner({
         setTasks(prev => prev.map((task, index) => index === i ? { ...task, status: STATUS.done, result } : task));
       } catch (e) {
         if (cancelledRef.current || e?.name === 'AbortError') return;
+        if (e instanceof TaskDeclinedError) throw e;
         results.push(`Error: ${e.message}`);
         setTasks(prev => prev.map((task, index) => index === i ? { ...task, status: STATUS.error, result: e.message } : task));
       }

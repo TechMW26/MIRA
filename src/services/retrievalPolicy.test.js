@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildSearchToolGuidance, decideRetrievalPolicy } from './retrievalPolicy.js';
+import { buildSearchToolGuidance, decideRetrievalPolicy, declinesWebResearch } from './retrievalPolicy.js';
 
 test('classifier hints leave text search decisions to the model', () => {
   assert.deepEqual(decideRetrievalPolicy({ engineNeedsSearch: true }), {
@@ -80,4 +80,14 @@ test('self-contained attachments disable search despite unrelated router signals
     searchPriority: false,
   });
   assert.equal(buildSearchToolGuidance({ allowSearchTool: false }).includes('Do not search'), true);
+});
+
+test('an explicit offline discussion overrides the search toggle and classifier', () => {
+  for (const prompt of ["Let's move away from the facts please, do you believe in the theory?", "Don't search the web. Give me your view.", "Design a workshop without browsing."]) {
+    const policy = decideRetrievalPolicy({ researchDeclined: declinesWebResearch(prompt), manualSearch: true, engineNeedsSearch: true });
+    assert.equal(policy.allowSearchTool, false);
+    assert.equal(policy.search, false);
+  }
+  assert.equal(declinesWebResearch('Compare the evidence for the theory'), false);
+  assert.equal(declinesWebResearch('Do you think the latest result changes the theory?'), false);
 });

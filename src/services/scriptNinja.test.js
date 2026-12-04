@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {requestScriptNinja, SCRIPT_NINJA_URL} from '../../api/_scriptNinja.js';
-import {miraChatResponse} from '../../api/chat.js';
+import {POST, miraChatResponse} from '../../api/chat.js';
 import {GET} from '../../api/health.js';
 import { resolveScriptNinjaModel } from '../../api/_scriptNinja.js';
 import { normalizeModel, getSelectedModel, setSelectedModel } from './modelPreference.js';
@@ -26,7 +26,8 @@ test('Script Ninja uses private authorization, non-streaming requests and host t
     assert.equal(body.stream,false);
     assert.equal(body.model,'ninja-fast');
     assert.equal(body.max_tokens,256);
-    assert.match(body.messages[0].content,/MIRA_TOOL/);
+    assert.equal(body.tools[0].function.name, 'user__ask');
+    assert.equal(Object.hasOwn(body, 'parallel_tool_calls'), false);
     assert.doesNotMatch(options.body,/test-only-placeholder/);
     return Response.json({choices:[{message:{content:'[MIRA_TOOL: {"name":"user.ask","arguments":{"questions":["Which city?"]}}]'},finish_reason:'stop'}]});
   },async()=>{
@@ -86,7 +87,7 @@ test('primary chat allocates a full response budget and preserves the real conve
   try {
     await mocked(async (_url, options) => {
       const body = JSON.parse(options.body);
-      assert.equal(body.max_tokens, 8192);
+      assert.equal(Object.hasOwn(body, 'max_tokens'), false);
       assert.deepEqual(body.messages.filter(message => message.role !== 'system'), [
         {role:'user',content:'Our project is a weekend workshop.'},
         {role:'assistant',content:'It will teach pottery.'},
@@ -105,4 +106,89 @@ test('primary chat allocates a full response budget and preserves the real conve
     if (previousLimit === undefined) delete process.env.SCRIPT_NINJA_MAX_TOKENS;
     else process.env.SCRIPT_NINJA_MAX_TOKENS = previousLimit;
   }
+});
+
+test('native call IDs survive transport and matching results are delivered as tool data', async () => {
+  const { readChatResponse } = await import('./api.js');
+  const { extractToolCall } = await import('./toolControl.js');
+  const { normalizeToolOutcome } = await import('./toolOrchestration.js');
+  const question = 'Multiply 17 by 13';
+  const tool = {type:'function',function:{name:'calculator.evaluate',parameters:{type:'object',properties:{expression:{type:'string'}},required:['expression']}}};
+  let request = 0;
+  await mocked(async (_url, options) => {
+    const body = JSON.parse(options.body);
+    if (++request === 1) return Response.json({choices:[{message:{tool_calls:[{id:'call_a1',type:'function',function:{name:'calculator__evaluate',arguments:'{"expression":"17*13"}'}}]},finish_reason:'tool_calls'}]});
+    const [user, assistant, result] = body.messages.slice(-3);
+    assert.deepEqual(user, {role:'user',content:question});
+    assert.equal(assistant.tool_calls[0].id, 'call_a1');
+    assert.equal(result.role,'tool');
+    assert.equal(result.tool_call_id,assistant.tool_calls[0].id);
+    assert.equal(JSON.parse(result.content).result,'221');
+    return Response.json({choices:[{message:{content:'221'},finish_reason:'stop'}]});
+  }, async () => {
+    const first = await readChatResponse(await miraChatResponse({messages:[{role:'user',content:question}],tools:[tool]}));
+    assert.equal(first.finishReason, 'tool_calls');
+    const call = extractToolCall(first.answer);
+    const receipt = normalizeToolOutcome(call,'221');
+    const second = await readChatResponse(await miraChatResponse({messages:[{role:'user',content:'Legacy receipt text',toolExchange:{request:question,receipts:[receipt]}}]}));
+    assert.equal(second.answer, '221');
+  });
+});
+
+test('truncated, undeclared and invalid native calls never become host actions', async () => {
+  const tool = {type:'function',function:{name:'weather.lookup',parameters:{properties:{city:{type:'string'}},required:['city']}}};
+  for (const [name,args,reason] of [['weather__lookup','{"city":"Berlin"}','length'],['unknown','{}','tool_calls'],['weather__lookup','{}','tool_calls'],['weather__lookup','{"city":17}','tool_calls'],['weather__lookup','{"city":','tool_calls']]) {
+    await mocked(async () => Response.json({choices:[{message:{tool_calls:[{id:'call_w1',function:{name,arguments:args}}]},finish_reason:reason}]}),async () => {
+      await assert.rejects(requestScriptNinja({messages:[],tools:[tool]}), { code:'mira_invalid_tool_call' });
+    });
+  }
+});
+
+test('a provider content filter stops processing even without visible completion text', async () => {
+  await mocked(async () => Response.json({choices:[{message:{content:null},finish_reason:'content_filter'}]}),async () => {
+    const result = await requestScriptNinja({messages:[]});
+    assert.equal(result.done_reason,'content_filter');
+    assert.ok(result.message.content);
+  });
+});
+
+test('a structured provider refusal also stops when the choice uses a normal finish reason', async () => {
+  await mocked(async () => Response.json({choices:[{message:{refusal:'Request declined.'},finish_reason:'stop'}]}), async () => {
+    const result = await requestScriptNinja({messages:[]});
+    assert.equal(result.done_reason, 'content_filter');
+    assert.equal(result.message.content, 'Request declined.');
+  });
+});
+
+test('keeps selected conversation turns until the provider actually rejects the context size', async () => {
+  const sent = [];
+  const turns = Array.from({length: 44}, (_, i) => ({role: i % 2 ? 'assistant' : 'user', content: 'Turn ' + i}));
+  turns.push({role:'user',content:'What did I ask you to revise?'});
+  await mocked(async (_url, options) => {
+    const { messages } = JSON.parse(options.body);
+    sent.push(messages);
+    if (sent.length === 1) return Response.json({error:{code:'context_length_exceeded'}}, {status:400});
+    return Response.json({choices:[{message:{content:'The conclusion.'}, finish_reason:'stop'}]});
+  }, async () => {
+    const result = await POST(new Request('http://localhost/api/chat', {method:'POST', body:JSON.stringify({messages:turns})}));
+    assert.equal(result.status, 200);
+    assert.equal(sent.length, 2);
+    assert.deepEqual(sent[0].filter(m => m.role !== 'system'), turns);
+    assert.deepEqual(sent[1].slice(-3), turns.slice(-3));
+    assert.ok(sent[1].length < sent[0].length);
+    assert.match(sent[1].find(m => m.role === 'system').content, /older conversation turns/);
+  });
+});
+
+test('a single oversized turn returns an actionable context error without a fallback provider', async () => {
+  let calls = 0;
+  await mocked(async () => {
+    calls++;
+    return Response.json({error:{code:'context_length_exceeded'}}, {status:400});
+  }, async () => {
+    const result = await POST(new Request('http://localhost/api/chat', {method:'POST', body:JSON.stringify({messages:[{role:'user',content:'Large attachment fixture'}]})}));
+    assert.equal(result.status, 413);
+    assert.equal((await result.json()).code, 'mira_context_length');
+    assert.equal(calls, 1);
+  });
 });

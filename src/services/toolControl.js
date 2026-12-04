@@ -97,6 +97,7 @@ export function extractToolCall(text = '') {
     return {
       name,
       arguments: payload.arguments && typeof payload.arguments === 'object' ? payload.arguments : {},
+      ...(/^[a-zA-Z0-9_-]{1,160}$/.test(payload.callId || '') ? { callId: payload.callId } : {}),
       raw: value.slice(balanced.start, balanced.end),
     };
   } catch {

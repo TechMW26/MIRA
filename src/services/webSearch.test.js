@@ -198,3 +198,26 @@ test('rejects generic results that do not match the searched subject', () => {
     false,
   );
 });
+
+test('topical research does not misdirect a scientific question to corporate profiles', () => {
+  assert.doesNotMatch(buildDeepResearchQueries('cosmic microwave background measurements').join(' '), /LinkedIn|company|complaints/i);
+});
+
+test('page restrictions cannot replace the indexed evidence with a login form', async () => {
+  const originalFetch = globalThis.fetch;
+  try {
+    globalThis.fetch = async url => url.endsWith('/crawl') ? Response.json({
+      pages: [{url:'https://example.org/evidence', accessStatus:'login-required', content:'Sign in to see more'}],
+    }) : Response.json({
+      results: [{title:'Battery recycling', url:'https://example.org/evidence', snippet:'Battery recycling pilot results.'}],
+    });
+    const {results} = await searchWeb({ query:'battery recycling', deepResearch:true });
+    assert.equal(results[0].snippet, 'Battery recycling pilot results.');
+    assert.equal(results[0].accessStatus, 'login-required');
+    assert.ok(!results[0].crawled);
+  } finally { globalThis.fetch = originalFetch; }
+});
+
+test('non-Latin questions reject unrelated results even when no Latin subject tokens exist', () => {
+  assert.equal(isSearchResultRelevant({results:[{ title:'Car rentals', snippet:'Daily rental rates',url:'https://example.org/car'}]}, 'सौर ऊर्जा'), false);
+});

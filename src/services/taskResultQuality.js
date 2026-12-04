@@ -1,3 +1,23 @@
+export const WORKER_DECLINE_INSTRUCTION = 'If the requested work must be declined, return only {"status":"declined"}. End the task without planning steps or researching alternatives.';
+
+export class TaskDeclinedError extends Error {
+  constructor() {
+    super('I can’t help with that request.');
+    this.name = 'TaskDeclinedError';
+  }
+}
+
+export function checkWorkerDecision(result) {
+  if (result?.finishReason === 'content_filter' || result?.status === 'declined') throw new TaskDeclinedError();
+  const text = typeof result === 'string' ? result : result?.answer;
+  if (typeof text !== 'string') return;
+  const json = text.trim().replace(/^```(?:json)?\s*|\s*```$/gi, '');
+  if (!json.startsWith('{')) return;
+  let decision;
+  try { decision = JSON.parse(json); } catch { return; }
+  if (decision?.status === 'declined') throw new TaskDeclinedError();
+}
+
 // High-confidence format failures only: do not treat refusals or honest
 // uncertainty as something to bypass with another generation attempt.
 export function validateTaskResult(answer, request = '') {

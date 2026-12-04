@@ -14,7 +14,7 @@ export function normalizeToolOutcome(call, value) {
       || ['error', 'failed', 'blocked', 'partial', 'uncertain'].includes(payload.status)
       || Number.isFinite(payload.exitCode) && payload.exitCode !== 0);
   const computerVerified = call.name !== 'computer.task' || /^Verified computer result:/.test(result);
-  return { name: call.name, arguments: call.arguments, success: !failed && computerVerified, ...(payload?.uncertain ? { uncertain: true } : {}), result: result || '(No tool output)' };
+  return { name: call.name, ...(call.callId ? { callId: call.callId } : {}), arguments: call.arguments, success: !failed && computerVerified, ...(payload?.uncertain ? { uncertain: true } : {}), result: result || '(No tool output)' };
 }
 
 // Sequential tool actions form a dependency chain: a later action only runs
@@ -50,7 +50,7 @@ export async function runToolOrchestration({ initialCall, initialResult, generat
       check(); receipts.push(normalizeToolOutcome(call, result));
     } catch (error) {
       if (error.name === 'AbortError') throw error;
-      receipts.push({ name: call.name, arguments: call.arguments, success: false, result: String(error.message).slice(0, 1000) });
+      receipts.push({ name: call.name, ...(call.callId ? { callId: call.callId } : {}), arguments: call.arguments, success: false, result: String(error.message).slice(0, 1000) });
     }
   }
   throw new Error('The task reached its operation limit. The full outcome is not verified complete.');
