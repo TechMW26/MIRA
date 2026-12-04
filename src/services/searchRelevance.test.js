@@ -2,12 +2,43 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   extractSearchSubject,
+  extractDefinitionSubject,
   fuseSearchProviders,
+  rankDefinitionEvidence,
   rankSearchResults,
 } from './searchRelevance.js';
 
 test('extracts the entity instead of conversational filler', () => {
   assert.equal(extractSearchSubject('What do you know about the AlgaeTree?'), 'AlgaeTree');
+});
+
+test('keeps the user spelling in public definition questions, including indirect requests', () => {
+  for (const question of [
+    'Can you tell me what an algaetree is ?',
+    'Please search the web first and tell me what an algaetree is.',
+    'What does “algaetree” mean?',
+    'What exactly is an algaetree?',
+  ]) {
+    assert.equal(extractDefinitionSubject(question), 'algaetree');
+    assert.equal(extractSearchSubject(question), 'algaetree');
+  }
+  assert.equal(extractDefinitionSubject('Could you explain who Ada Lovelace was?'), 'Ada Lovelace');
+  assert.equal(extractDefinitionSubject('Define C++.'), 'C++');
+  assert.equal(extractDefinitionSubject('Write a story about SparkCloud'), '');
+});
+
+test('ranks sources about an exact name before spaced near-matches and excludes guesses from word components', () => {
+  const official = { title: 'Welcome', snippet: 'We design cloud infrastructure for independent studios.', url: 'https://sparkcloud.example/' };
+  const alias = { title: 'Open source conference', snippet: 'Spark Cloud was presented at the conference as a server management tool.', url: 'https://news.example/conference' };
+  const unrelated = { title: 'Spark Cloudhouse', snippet: 'Sprinklers spark as the storm cloud passes.', url: 'https://news.example/spark-cloud' };
+  const restricted = { title: 'SparkCloud', snippet: 'Sign in to see more.', url: 'https://social.example/story' };
+  const shortened = { title: 'SparkCloud system', snippet: 'SparkCloud', url: 'https://search.example/preview' };
+  const records = [unrelated, restricted, shortened, alias, official];
+  assert.deepEqual(rankDefinitionEvidence(records, 'sparkcloud'), [official, alias]);
+  assert.equal(rankDefinitionEvidence([{...alias, snippet: 'SparkCloud™ hosts independent studios.'}], 'sparkcloud').length, 1);
+  assert.deepEqual(fuseSearchProviders([{ provider:'test', results:records }], 'Spark Cloud', 8, 'sparkcloud').map(r => r.url), [official.url, alias.url]);
+  assert.deepEqual(rankDefinitionEvidence([official], 'sparkcloudhouse'), []);
+  assert.deepEqual(rankDefinitionEvidence([{...official, url:'https://news.example/c', title:'C# reference'}], 'C++'), []);
 });
 
 test('keeps relevant URL-backed results and drops generic filler matches', () => {

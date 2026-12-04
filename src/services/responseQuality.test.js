@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  appendDefinitionSources,
   assessResponseQuality,
   humanizeAssistantText,
   polishAssistantAnswer,
@@ -14,6 +15,24 @@ const yachtSearch = {
     url: 'https://example.com/yacht',
   }],
 };
+
+test('public definitions show retrieved source links even when the model supplies only prose', () => {
+  const records = [
+    {url: 'https://www.example.org/about', title: 'Title with [untrusted](markup)'},
+    {url: 'https://example.org/'},
+    {url: 'javascript:alert(1)'},
+    {url: 'https://name:secret@example.com/'},
+    {url: 'https://publisher.example/project_(A)'},
+  ];
+  const answer = 'It is a public project.';
+  const linked = appendDefinitionSources(answer, records);
+  assert.equal(linked, answer + '\n\nLookup source: [example.org](<https://www.example.org/about>)');
+  assert.equal(appendDefinitionSources(linked, records), linked);
+  assert.equal(appendDefinitionSources(answer, []), answer);
+  assert.equal(appendDefinitionSources('The maker describes a public project. [S5]', records), 'The maker describes a public project. [publisher.example](<https://publisher.example/project_(A)>)');
+  assert.equal(appendDefinitionSources('Two records. [S1, S5][S5]', records), 'Two records. [example.org](<https://www.example.org/about>) · [publisher.example](<https://publisher.example/project_(A)>)');
+  assert.equal(appendDefinitionSources('See [this project](https://invented.example/) [S98]', records), 'See this project\n\nLookup source: [example.org](<https://www.example.org/about>)');
+});
 
 test('retrieval success does not prove the requested fact', () => {
   const check = answer => assessResponseQuality({ answer, userQuery: 'Who owns Amevi now?', searchData: yachtSearch });

@@ -106,6 +106,34 @@ export function buildQualityCorrectionPrompt({
   ].filter(Boolean).join('\n');
 }
 
+// Use the URLs from retrieval for attribution. The provider can supply prose
+// without having to reproduce a URL from memory.
+export function appendDefinitionSources(answer, results = []) {
+  if (!answer) return answer;
+  const sources = results.map(record => {
+    if (!URL.canParse(record?.url)) return null;
+    const url = new URL(record.url);
+    if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) return null;
+    return {url: url.href, link: `[${url.hostname.replace(/^www\./, '')}](<${url.href}>)`};
+  });
+  const known = new Set(sources.filter(Boolean).map(source => source.url));
+  let hasCitation = false;
+  let text = answer.replace(/\[([^\]\n]+)\]\((?:<([^>\n]+)>|(https?:\/\/[^\s)]+))\)/g, (link, label, wrapped, raw) => {
+    const href = wrapped || raw;
+    if (!URL.canParse(href) || !known.has(new URL(href).href)) return label;
+    hasCitation = true;
+    return link;
+  });
+  text = text.replace(/\[S\d+(?:,\s*S\d+)*\](?:[ \t]*\[S\d+(?:,\s*S\d+)*\])*/g, group => {
+    const links = new Set([...group.matchAll(/S(\d+)/g)].map(match => sources[Number(match[1]) - 1]?.link).filter(Boolean));
+    if (!links.size) return '';
+    hasCitation = true;
+    return [...links].join(' · ');
+  }).trimEnd();
+  const first = sources.find(Boolean);
+  return hasCitation || !first ? text : `${text}\n\nLookup source: ${first.link}`;
+}
+
 export function humanizeAssistantText(answer = '') {
   const lines = String(answer || '').replace(/\r\n?/g, '\n').split('\n');
   let insideFence = false;

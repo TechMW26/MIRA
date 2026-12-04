@@ -2,6 +2,7 @@ import { diagnosticError, diagnosticLog, diagnosticWarn } from './diagnostics.js
 import {
   buildSearchQueryVariants,
   extractSearchSubject,
+  rankDefinitionEvidence,
   rankSearchResults,
 } from './searchRelevance.js';
 
@@ -136,14 +137,19 @@ async function searchWebOnce(payload = {}, options = {}) {
     signal,
   } = options;
   const freshness = Boolean(payload?.freshness);
-  const queryVariants = retryEmpty
+  const definitionSubject = String(payload.definitionSubject || '').trim();
+  const variants = retryEmpty
     ? buildSearchRetryQueries(payload?.query, freshness)
     : [String(payload?.query || '').trim()].filter(Boolean);
+  // Generic spelling corrections (for example "yaht" to "yacht") may change a name.
+  const queryVariants = definitionSubject
+    ? [...new Set([definitionSubject, ...(retryEmpty ? [`"${definitionSubject}"`, ...variants] : [])])]
+    : variants;
 
   let lastPayload = null;
   let lastError = null;
   let requestCount = 0;
-  const relevanceQuery = extractSearchSubject(payload?.anchor || payload?.query || '');
+  const relevanceQuery = definitionSubject || extractSearchSubject(payload?.anchor || payload?.query || '');
   diagnosticLog('search', 'search started', {
     query: String(payload?.query || '').slice(0, 180),
     freshness,
@@ -169,16 +175,17 @@ async function searchWebOnce(payload = {}, options = {}) {
           signal,
         });
         const data = await readSearchResponse(response);
+        const rankResults = definitionSubject ? rankDefinitionEvidence : rankSearchResults;
         const rankedData = {
           ...data,
-          results: rankSearchResults(
+          results: rankResults(
             (Array.isArray(data?.results) ? data.results : []).map(cleanSearchResult),
             relevanceQuery || payload.query,
             8,
           ),
         };
         lastPayload = rankedData;
-        if (hasUsefulSearchData(
+        if (definitionSubject ? rankedData.results.length > 0 : hasUsefulSearchData(
           rankedData,
           relevanceQuery || payload.query,
           Boolean(payload?.includeMedia),
@@ -279,7 +286,7 @@ export function buildDeepResearchQueries(query = '') {
   ].filter(Boolean))).slice(0, 3);
 }
 
-function mergeDeepResults(payloads = [], query = '') {
+function mergeDeepResults(payloads = [], query = '', definitionSubject = '') {
   const results = [];
   const seen = new Set();
   for (const payload of payloads) {
@@ -290,7 +297,9 @@ function mergeDeepResults(payloads = [], query = '') {
       results.push(cleanSearchResult(result));
     }
   }
-  return rankSearchResults(results, query, 16);
+  return definitionSubject
+    ? rankDefinitionEvidence(results, definitionSubject, 16)
+    : rankSearchResults(results, query, 16);
 }
 
 async function crawlDeepResults(results = [], signal) {
@@ -333,7 +342,7 @@ async function searchWebDeep(payload = {}, options = {}) {
     const failure = searches.find((entry) => entry.status === 'rejected');
     throw failure?.reason || new Error('Deep web research failed.');
   }
-  const results = mergeDeepResults(payloads, payload.query);
+  const results = mergeDeepResults(payloads, payload.query, payload.definitionSubject);
   const pages = payload.crawl === false ? [] : await crawlDeepResults(results, options.signal);
   const pagesByUrl = new Map(pages.map((page) => [String(page.url || '').replace(/\/+$/, ''), page]));
   const enrichedResults = results.map((result) => {

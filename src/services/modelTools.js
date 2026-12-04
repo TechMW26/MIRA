@@ -39,8 +39,8 @@ export const MODEL_TOOLS = [
     questions: { type: 'array', minItems: 1, maxItems: 3, items: { type: 'string' }, description: 'One to three focused questions, avoiding details already supplied.' },
     reason: { type: 'string', description: 'Briefly explain why these answers are needed.' },
   }, ['questions']),
-  functionTool('web.search', 'Search the live web for current or verifiable information.', {
-    query: { type: 'string', description: 'A concise search-engine-ready query.' },
+  functionTool('web.search', 'Verify public facts, including the identity of an unfamiliar name, before using them in an answer.', {
+    query: { type: 'string', description: 'A concise public query. Preserve the spelling of a name being identified and include only relevant public qualifiers.' },
   }, ['query']),
   functionTool('browser.inspect', 'Inspect a specific website after the user approves browser access.', {
     url: { type: 'string', description: 'The complete HTTP or HTTPS URL.' },

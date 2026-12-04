@@ -1,7 +1,58 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { shouldRunAgentTask } from './agentTask.js';
-import { buildSearchToolGuidance, decideRetrievalPolicy, declinesWebResearch } from './retrievalPolicy.js';
+import { buildSearchToolGuidance, decideRetrievalPolicy, declinesWebResearch, definitionLookupScope } from './retrievalPolicy.js';
+
+test('verifies the literal name before answering a public definition', () => {
+  for (const [request, name] of [
+    ['Can you tell me what an algaetree is ?', 'algaetree'],
+    ['Please search the web first and tell me what an algaetree is.', 'algaetree'],
+    ['Could you please explain what LuminoFern is?', 'LuminoFern'],
+    ['Who was Ada Lovelace?', 'Ada Lovelace'],
+    ['What does C++ mean?', 'C++'],
+  ]) {
+    const { subject } = definitionLookupScope(request);
+    assert.equal(subject, name);
+    const policy = decideRetrievalPolicy({ definitionSubject: subject });
+    assert.equal(policy.definitionSubject, name);
+    assert.equal(policy.search, true);
+    assert.equal(policy.includeMedia, false);
+    for (const guard of ['researchDeclined', 'websiteInspection', 'directConversation', 'hasAuthoritativeContext']) {
+      const disabled = decideRetrievalPolicy({ definitionSubject: subject, [guard]: true });
+      assert.equal(disabled.search, false);
+      assert.equal(disabled.definitionSubject, undefined);
+    }
+  }
+});
+
+test('uses the local meaning of names supplied by the user, their project or files', () => {
+  for (const [question, context] of [
+    ['What is our private account codename?', {}],
+    ['What does ABC mean in the document?', {}],
+    ['Define LocalSettings.json', {}],
+    ['What is Northlantern?', { history: [{ role: 'user', content: 'We call the internal prototype Northlantern.' }] }],
+    ['Define Northlantern', { history: [{ role: 'user', content: 'Northlantern means an unfinished design.' }] }],
+    ['What is Northlantern?', { history: [{ role: 'user', attachments: [{ parsedText: 'Northlantern is a working title.' }] }] }],
+    ['What is Northlantern?', { projectContext: { projectProfile: { instructions: 'Northlantern is our working title.' } } }],
+    ['What is Northlantern?', { projectContext: { conversations: { first: { turns: { a: { request: 'Our internal app is Northlantern.' } } } } } }],
+  ]) {
+    assert.deepEqual(definitionLookupScope(question, context), { subject: '', localOnly: true });
+  }
+  assert.equal(definitionLookupScope('What is Northlantern?', {
+    history: [{ role: 'user', content: 'I heard the name Northlantern yesterday.' }],
+    projectContext: { conversations: { first: { turns: { a: { request: 'What is Northlantern?', outcome: 'Northlantern might be a private art project.' } } } } },
+  }).subject, 'Northlantern');
+});
+
+test('other work keeps its normal tools and conversational routing', () => {
+  for (const question of [
+    'What is the meaning of life?', 'What do you believe about it?',
+    'Write a poem about LuminoFern.', 'What is the weather in Delhi?',
+    'What is 47 times 53?', 'What is the capital of France?',
+    'Who is the CEO of Apple?', 'What is Ada Lovelace known for?',
+    'What is the best way to compare two plans?', 'Tell me about yourself.',
+  ]) assert.equal(definitionLookupScope(question).subject, '', question);
+});
 
 test('classifier hints leave text search decisions to the model', () => {
   assert.deepEqual(decideRetrievalPolicy({ engineNeedsSearch: true }), {

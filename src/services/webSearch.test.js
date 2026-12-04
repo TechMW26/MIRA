@@ -47,11 +47,40 @@ test('preserves coined and brand-like compounds for AI query formation', () => {
   assert.equal(buildSearchRetryQueries('algaetree')[0], 'algaetree');
 });
 
+test('a public definition retries near-matches using the original name and retains only supported matches', async () => {
+  const previousFetch = globalThis.fetch;
+  const requests = [];
+  const official = { url:'https://sparkcloud.example', title:'Welcome', snippet:'A toolkit for deploying applications in the cloud.' };
+  const nearby = { url:'https://other.example/tips', title:'A spark in a cloud', snippet:'Lightning and thunder in a rain cloud.' };
+  try {
+    globalThis.fetch = async (_url, opts) => {
+      const body = JSON.parse(opts.body);
+      requests.push(body);
+      return Response.json({results: requests.length === 1 ? [nearby] : [nearby, official]});
+    };
+    const result = await searchWeb({query:'sparkcloud', definitionSubject:'sparkcloud', includeMedia:false, requireTextResults:true});
+    assert.deepEqual(requests.map(r => r.query), ['sparkcloud', '"sparkcloud"']);
+    assert.ok(requests.every(r => r.definitionSubject === 'sparkcloud' && r.relevanceQuery === 'sparkcloud'));
+    assert.deepEqual(result.results.map(r => r.url), [official.url]);
+    assert.equal(result.searchMeta.recovered, true);
+  } finally { globalThis.fetch = previousFetch; }
+});
+
 test('extracts and expands a coined entity from a conversational question', () => {
   const queries = buildSearchRetryQueries('What do you know about the AlgaeTree?');
   assert.equal(queries[0], 'AlgaeTree');
   assert.ok(queries.includes('Algae Tree'));
   assert.ok(queries.includes('"AlgaeTree"'));
+});
+
+test('a public name keeps its spelling even if the usual search text normalizer would correct it', async (t) => {
+  const queries = [];
+  t.mock.method(globalThis, 'fetch', async (_url, options) => {
+    queries.push(JSON.parse(options.body).query);
+    return Response.json({results: []});
+  });
+  await searchWeb({query:'Yaht', definitionSubject:'Yaht', includeMedia:false, requireTextResults:true});
+  assert.deepEqual(queries.slice(0, 2), ['Yaht', '"Yaht"']);
 });
 
 test('extracts the subject from a Hinglish research question', () => {

@@ -135,6 +135,27 @@ test('native call IDs survive transport and matching results are delivered as to
   });
 });
 
+test('parallel lookup proposals are replanned once before any search is executed', async () => {
+  const question = {role:'user', content:'Look up the device and identify it.'};
+  const tool = {type:'function',function:{name:'web.search',parameters:{properties:{query:{type:'string'}},required:['query']}}};
+  const call = id => ({id, type:'function', function:{name:'web__search', arguments:'{"query":"public device"}'}});
+  const batch = {tool_calls:[call('call_1'),call('call_2')]};
+  for (const retry of [{tool_calls:[call('selected')]}, batch, {content:'An unverified definition'}]) {
+    let attempts = 0;
+    await mocked(async (_url, options) => {
+      const body = JSON.parse(options.body);
+      assert.deepEqual(body.messages[0], question);
+      if (++attempts === 2) assert.match(body.messages.at(-1).content, /exactly one native web search/);
+      return Response.json({choices:[{message: attempts === 1 ? batch : retry, finish_reason: 'tool_calls'}]});
+    }, async () => {
+      const result = requestScriptNinja({messages:[question],tools:[tool]});
+      if (retry.tool_calls?.length === 1) assert.equal((await result).message.tool_calls[0].id, 'selected');
+      else await assert.rejects(result, {code:'mira_invalid_tool_call'});
+      assert.equal(attempts, 2);
+    });
+  }
+});
+
 test('truncated, undeclared and invalid native calls never become host actions', async () => {
   const tool = {type:'function',function:{name:'weather.lookup',parameters:{properties:{city:{type:'string'}},required:['city']}}};
   for (const [name,args,reason] of [['weather__lookup','{"city":"Berlin"}','length'],['unknown','{}','tool_calls'],['weather__lookup','{}','tool_calls'],['weather__lookup','{"city":17}','tool_calls'],['weather__lookup','{"city":','tool_calls']]) {

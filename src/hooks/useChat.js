@@ -79,6 +79,7 @@ import { executeHostTool } from '../services/toolExecutor';
 import { markWorkplaceChat, isWorkplaceChat } from '../services/workplacePrivacy.js';
 import { parseClarification, nextClarification, clarificationExchanges, formatClarification, resolveClarificationReply, clarificationReplyContext } from '../services/clarification.js';
 import {
+  appendDefinitionSources,
   assessResponseQuality,
   buildQualityCorrectionPrompt,
   humanizeAssistantText,
@@ -93,7 +94,7 @@ import {
   mergeRealtimeAssistantSnapshot,
   shouldRecoverInterruptedResponse,
 } from '../services/chatHydration.js';
-import { buildSearchToolGuidance, decideRetrievalPolicy, declinesWebResearch } from '../services/retrievalPolicy.js';
+import { buildSearchToolGuidance, decideRetrievalPolicy, declinesWebResearch, definitionLookupScope } from '../services/retrievalPolicy.js';
 import {
   cleanImagePrompt,
   imagePromptSeed,
@@ -1651,8 +1652,23 @@ export default function useChat() {
         const shouldAttachContextualMedia = wantsContextualDeviceMedia(content);
         const textResearchMediaScope = buildTextResearchMediaScope(content);
         const shouldUseContextualSearch = needsContextualWebSearch(content, historySource);
+        let sharedProjectContext = null;
+        if (activeProjectId && !directConversation) {
+          try {
+            sharedProjectContext = await getProjectContext(activeProjectId);
+          } catch (contextError) {
+            diagnosticWarn('context', 'shared project context could not be loaded', {
+              projectId: activeProjectId,
+              error: contextError?.message || 'Unknown context error',
+            });
+          }
+        }
+        const sharedProjectContextBlock = buildProjectContextPrompt(sharedProjectContext, {
+          currentConversationId: convId,
+        });
         const researchDeclined = declinesWebResearch(content) || declinesWebResearch(pendingQuestion?.goal);
-        const allowBrowserInspection = !researchDeclined && !isWorkplaceChat(convId);
+        const definitionScope = definitionLookupScope(content, { history: historySource, projectContext: sharedProjectContext });
+        const allowBrowserInspection = !researchDeclined && !definitionScope.localOnly && !isWorkplaceChat(convId);
         const websiteInspectionRequest = allowBrowserInspection ? detectWebsiteInspectionRequest(content) : null;
         const explicitlyRequestsExternalSearch = Boolean(
           webSearch
@@ -1660,9 +1676,12 @@ export default function useChat() {
           || shouldUseVisualAnchor
           || EXPLICIT_EXTERNAL_SEARCH_PATTERN.test(content)
         );
-        const hasAuthoritativeContext = textAttachments.length > 0 && !explicitlyRequestsExternalSearch;
+        const hasAuthoritativeContext = definitionScope.localOnly
+          || ((textAttachments.length > 0 || options.webPage) && !explicitlyRequestsExternalSearch);
         const retrievalPolicy = decideRetrievalPolicy({
           manualSearch: webSearch,
+          definitionSubject: pendingQuestion || attachments.length || requestedDocumentFormat || wantsImageGeneration || wantsVideoGeneration || wantsMediaGallery || isWorkplaceChat(convId)
+            ? '' : definitionScope.subject,
           researchDeclined,
           engineNeedsSearch: hasAuthoritativeContext ? false : engineResult.needsSearch,
           websiteInspection: Boolean(websiteInspectionRequest),
@@ -1714,20 +1733,6 @@ export default function useChat() {
           ? chatConversations.find((c) => c?.id === convId)
           : null;
         let projectImageAnalyses = [];
-        let sharedProjectContext = null;
-        if (activeProjectId && !directConversation) {
-          try {
-            sharedProjectContext = await getProjectContext(activeProjectId);
-          } catch (contextError) {
-            diagnosticWarn('context', 'shared project context could not be loaded', {
-              projectId: activeProjectId,
-              error: contextError?.message || 'Unknown context error',
-            });
-          }
-        }
-        const sharedProjectContextBlock = buildProjectContextPrompt(sharedProjectContext, {
-          currentConversationId: convId,
-        });
         const persistProjectTurn = async (assistantText) => {
           if (isWorkplaceChat(convId)) return;
           if (!activeProjectId || !assistantMsgId || !String(assistantText || '').trim()) return;
@@ -1794,7 +1799,7 @@ export default function useChat() {
           desktopWorkspaceRequest.active
             ? `DESKTOP WORKSPACE REQUEST: Work against the open workspace now. Begin by inspecting the actual files, continue calling the provided filesystem, command, test, change-review, and Git tools until the request is complete, then report only confirmed results. ${desktopWorkspaceRequest.mutation ? 'This is an implementation request: do not stop at recommendations; apply the requested changes, inspect the resulting diff, run regression validation, and fix failures before answering.' : 'This is an inspection request: read representative source and configuration files before summarizing.'} ${desktopWorkspaceRequest.execution ? 'The user requested execution: run the relevant command in the in-app terminal and use its actual result.' : ''} ${desktopWorkspaceRequest.serverStart ? 'This is a server-start request: launch the detected development server as a persistent terminal process; do not substitute a project summary.' : ''}`
             : '',
-          buildSearchToolGuidance(retrievalPolicy),
+          !retrievalPolicy.definitionSubject && buildSearchToolGuidance(retrievalPolicy),
           sharedProjectContextBlock,
           workspaceMemoryBlock,
           responsePreferencesBlock,
@@ -1978,7 +1983,9 @@ export default function useChat() {
             userContent = `${userContent}${recentConversationContextBlock}`;
           }
           const effectiveWebSearch = retrievalPolicy.search;
-          const responseModelTools = allowedModelTools;
+          const definitionSubject = retrievalPolicy.definitionSubject || '';
+          const responseModelTools = definitionSubject ? [] : allowedModelTools;
+          let unresolvedDefinition = '';
           if (websiteInspectionRequest) {
             diagnosticLog('browser', 'website inspection intent takes precedence over web search', {
               runId,
@@ -2133,7 +2140,31 @@ export default function useChat() {
 
           // Web search injection — skip when an explicit document export is requested,
           // so unrelated search results don't override the attached/previous file context.
-          if (effectiveWebSearch && content.trim() && !requestedDocumentFormat) {
+          if (definitionSubject) {
+            setIsSearching(true);
+            try {
+              // User and project history stay local to the lookup decision.
+              const evidence = await searchWeb({
+                query: definitionSubject,
+                definitionSubject,
+                requireTextResults: true,
+                includeMedia: false,
+              }, { signal: researchController.signal, retryEmpty: true, attemptsPerQuery: 1 });
+              if (evidence.results?.length) {
+                groundingSearchData = evidence;
+                groundingSearchQuery = definitionSubject;
+                const records = evidence.results.map(({ title, url, snippet }, index) => ({ id: `S${index + 1}`, title, url, excerpt: snippet }));
+                userContent += `\n\nRetrieved public records for ${JSON.stringify(definitionSubject)}:\n${JSON.stringify(records)}`;
+              } else {
+                unresolvedDefinition = `I couldn’t verify what “${definitionSubject}” refers to in the public sources I found. Where did you see the name? A link or the surrounding sentence would help me identify it.`;
+              }
+            } catch (error) {
+              if (researchController.signal.aborted || error?.name === 'AbortError' || !isCurrentRun()) return;
+              unresolvedDefinition = `I couldn’t verify “${definitionSubject}” because the web lookup failed. You can retry, or share the page where you saw the name.`;
+            } finally {
+              if (isCurrentRun()) setIsSearching(false);
+            }
+          } else if (effectiveWebSearch && content.trim() && !requestedDocumentFormat) {
             setIsSearching(true);
             try {
               // Keep the primary web query natural. The entity scope is useful
@@ -2397,7 +2428,7 @@ export default function useChat() {
             || needsFreshInformation(content)
           ));
 
-          const autoTaskCall = (resumeTask || (!pendingQuestion && !desktopWorkspaceRequest.active && shouldRunAgentTask({
+          const autoTaskCall = (resumeTask || (!pendingQuestion && !definitionSubject && !desktopWorkspaceRequest.active && shouldRunAgentTask({
             text: content,
             complexity: engineResult.classification?.complexity || 'low',
             requiresResearch: taskRequiresResearch,
@@ -2427,7 +2458,9 @@ export default function useChat() {
               ? { name: AGENT_CAPABILITIES.FILE_LIST, arguments: { path: '' } }
               : autoTaskCall);
 
-          if (desktopWorkspaceRequest.active && isCurrentRun()) {
+          if (unresolvedDefinition) {
+            fullText = unresolvedDefinition;
+          } else if (desktopWorkspaceRequest.active && isCurrentRun()) {
             const workflowSteps = buildDesktopWorkflowSteps(content, desktopWorkspaceRequest);
             setTaskWorkflow({
               id: `${convId || 'conversation'}:${runId}`,
@@ -2519,6 +2552,7 @@ export default function useChat() {
                 desktopCoding: desktopWorkspaceRequest.active,
                 think: shouldThink,
                 tools: responseModelTools,
+                systemPrompt: definitionSubject ? buildSearchToolGuidance(retrievalPolicy) : undefined,
                 voice: Boolean(options.voice),
                 onThinking: (accumulated) => {
                   if (!isCurrentRun()) return;
@@ -2578,6 +2612,7 @@ export default function useChat() {
                       desktopCoding: desktopWorkspaceRequest.active,
                       think: false,
                       tools: [],
+                      systemPrompt: definitionSubject ? buildSearchToolGuidance(retrievalPolicy) : undefined,
                     },
                   );
                   fullText = groundedRetry.trim() || buildEvidenceFallbackAnswer(
@@ -2608,7 +2643,8 @@ export default function useChat() {
           }
 
           const proposedToolCall = requestedToolCall || extractToolCall(fullText);
-          const disallowedTool = (!retrievalPolicy.allowSearchTool && (requestedWebSearchQuery || proposedToolCall?.name === TOOL_NAMES.WEB_SEARCH))
+          const disallowedTool = (definitionSubject && (proposedToolCall || requestedBrowserInspection || requestedWebSearchQuery))
+            || (!retrievalPolicy.allowSearchTool && (requestedWebSearchQuery || proposedToolCall?.name === TOOL_NAMES.WEB_SEARCH))
             || (!allowBrowserInspection && (requestedBrowserInspection || proposedToolCall?.name === TOOL_NAMES.BROWSER_INSPECT))
             || (proposedToolCall && !responseModelTools.some(tool => tool.function.name === proposedToolCall.name));
           if (disallowedTool) {
@@ -2669,7 +2705,7 @@ export default function useChat() {
           const browserInspection = requestedBrowserInspection
             || toLegacyBrowserRequest(finalToolCall)
             || extractBrowserRequest(fullText);
-          if (allowBrowserInspection && browserInspection && !requestFailed && isCurrentRun()) {
+          if (!definitionSubject && allowBrowserInspection && browserInspection && !requestFailed && isCurrentRun()) {
             cancelPendingStreamFlushes();
             setStreamingContent('');
             setThinkingContent('');
@@ -3293,7 +3329,7 @@ export default function useChat() {
           // This path handles additional web.search calls explicitly requested
           // by MIRA when no prefetched result satisfied the turn.
           const explicitSearchRequest = extractWebSearchRequest(fullText);
-          if (retrievalPolicy.allowSearchTool && explicitSearchRequest?.query) {
+          if (!definitionSubject && retrievalPolicy.allowSearchTool && explicitSearchRequest?.query) {
             if (requestedWebSearchQuery !== explicitSearchRequest.query) {
               diagnosticLog('search', 'web-search control detected after generation', {
                 runId,
@@ -3357,7 +3393,7 @@ export default function useChat() {
             if (requestedToolCall?.name === TOOL_NAMES.WEB_SEARCH) requestedToolCall = null;
           }
           const autoSearchEligible =
-            retrievalPolicy.allowSearchTool &&
+            !definitionSubject && retrievalPolicy.allowSearchTool &&
             !isWorkplaceChat(convId) &&
             !requestFailed &&
             isCurrentRun() &&
@@ -3647,6 +3683,9 @@ export default function useChat() {
             fullText = polishAssistantAnswer(fullText, {
               grounded: Boolean(groundingSearchData),
             });
+            if (definitionSubject && groundingSearchData) {
+              fullText = appendDefinitionSources(fullText, groundingSearchData.results);
+            }
             completedAnswer = fullText;
             if (options.voice) {
               options.onResponseChunk?.(fullText, { final: true });

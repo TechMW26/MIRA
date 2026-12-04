@@ -57,9 +57,37 @@ export function expandCompoundWords(value = '') {
     .trim();
 }
 
+// Keep the spelling supplied by the user. Expanding or interpreting an unfamiliar
+// name belongs to search retries, after an initial lookup for that exact name.
+export function extractDefinitionSubject(query = '') {
+  const question = String(query || '').trim().replace(/\s+/g, ' ')
+    .replace(/(?:[,\s]+(?:please|exactly))?\s*[?!.]*\s*$/i, '')
+    .replace(/^(?:(?:okay|ok|hey|hi|hello)[,!\s]+)?(?:please\s+|kindly\s+)?/i, '')
+    .replace(/^(?:can|could|would|will) you (?:please )?/i, '')
+    .replace(/^(?:search|check|browse) (?:the (?:web|internet)|online)(?: first)?[,\s]+(?:and (?:then )?|then )?/i, '')
+    .replace(/^(?:tell me|let me know|explain(?: to me)?)\s+(?=what\b|who\b)/i, '');
+  const patterns = [
+    /^(?:what|who)(?:['’]s| (?:exactly )?(?:is|are|was|were)) (.+)$/i,
+    /^(?:what|who) (?:exactly )?(.+?) (?:is|are|was|were)$/i,
+    /^what (?:does|do) (.+?) mean$/i,
+    /^(?:define|(?:give me )?(?:a|the) definition of|(?:tell me )?the meaning of|(?:what do you |do you )?know about|tell me (?:more |something )?about) (.+)$/i,
+  ];
+  for (const pattern of patterns) {
+    const match = question.match(pattern);
+    if (!match) continue;
+    const subject = match[1].replace(/^(?:(?:the )?meaning of |(?:a|an|the) )/i, '')
+      .replace(/^["“‘'`]+|["”’'`]+$/g, '').trim();
+    if (subject && subject.length <= 100 && subject.split(' ').length <= 8
+      && !/[?!;\n]|:\/\//.test(subject)) return subject;
+  }
+  return '';
+}
+
 export function extractSearchSubject(query = '') {
   let value = String(query || '').replace(/\s+/g, ' ').trim();
   if (!value) return '';
+  const definition = extractDefinitionSubject(value);
+  if (definition) return definition;
   value = value
     .replace(/[?!.]+$/g, '')
     .replace(QUERY_PREFIX, '')
@@ -95,12 +123,69 @@ export function buildSearchQueryVariants(query = '', freshness = false) {
   const currentYear = new Date().getUTCFullYear();
   return Array.from(new Set([
     subject,
-    expanded !== subject ? expanded : '',
     entityLike ? `"${subject}"` : '',
+    expanded !== subject ? expanded : '',
     entityLike && expanded !== subject ? `"${expanded}"` : '',
     raw,
     freshness && !new RegExp(`\\b${currentYear}\\b`).test(expanded) ? `${expanded} ${currentYear}` : '',
   ].filter((value) => value && value.length >= 2))).slice(0, freshness ? 6 : 5);
+}
+
+function definitionWords(value) {
+  return String(value || '').replace(/[™®]/g, '').normalize('NFKC').toLowerCase()
+    .match(/[\p{L}\p{M}\p{N}+#]+/gu) || [];
+}
+
+function containsDefinitionName(text, name) {
+  const words = definitionWords(text);
+  // Accept "ExampleName", "Example Name", and "Example-Name", but not
+  // "ExampleNamePlus" or distant occurrences of the two component words.
+  return words.some((_, start) => {
+    let joined = '';
+    for (let i = start; i < words.length && joined.length < name.length; i++) {
+      joined += words[i];
+      if (joined === name) return true;
+      if (!name.startsWith(joined)) break;
+    }
+    return false;
+  });
+}
+
+function definitionScore(result, subject) {
+  const name = definitionWords(subject).join('');
+  const snippet = normalizeSearchValue(result.snippet);
+  if (!name || !snippet || snippet === normalizeSearchValue(result.title)) return 0;
+  if (snippet.replaceAll(' ', '').replaceAll(name, '').length < 12) return 0;
+  if (/^(?:sign in|log in|enable javascript|access denied|just a moment|verify you are human)\b/.test(snippet)) return 0;
+  let host;
+  try {
+    const url = new URL(result.url);
+    if (!/^https?:$/.test(url.protocol)) return 0;
+    host = url.hostname.replace(/^www\./, '');
+  } catch { return 0; }
+  const titleMatch = containsDefinitionName(result.title, name);
+  const snippetMatch = containsDefinitionName(result.snippet, name);
+  const hostParts = host.split('.');
+  const domainMatch = (hostParts.length === 2 || (hostParts.length === 3 && /^(?:co|com|org|net|ac|gov)$/.test(hostParts[1])))
+    && definitionWords(hostParts[0]).join('') === name;
+  if (!titleMatch && !snippetMatch && !domainMatch) return 0;
+  return 1 + Number(titleMatch) * 3 + Number(snippetMatch) * 3 + Number(domainMatch) * 4;
+}
+
+export function rankDefinitionEvidence(results = [], subject = '', limit = 8) {
+  const seen = new Set();
+  return (Array.isArray(results) ? results : [])
+    .map(result => ({ result, score: definitionScore(result, subject) }))
+    .filter(entry => entry.score > 0)
+    .sort((a, b) => b.score - a.score)
+    .filter(({ result }) => {
+      const id = searchResultIdentity(result);
+      if (seen.has(id)) return false;
+      seen.add(id);
+      return true;
+    })
+    .slice(0, limit)
+    .map(({ result }) => result);
 }
 
 export function scoreSearchResult(result = {}, query = '') {
@@ -141,13 +226,15 @@ export function rankSearchResults(results = [], query = '', limit = 8) {
     .map(({ result, relevance }) => ({ ...result, relevanceScore: relevance.score }));
 }
 
-export function fuseSearchProviders(providerGroups = [], query = '', limit = 10) {
+export function fuseSearchProviders(providerGroups = [], query = '', limit = 10, definitionSubject = '') {
   const candidates = [];
   for (const group of providerGroups) {
     const weight = Number(group?.weight || 1);
     for (const [index, result] of (group?.results || []).entries()) {
-      const relevance = scoreSearchResult(result, query);
-      if (!relevance.relevant) continue;
+      const relevance = definitionSubject
+        ? { score: definitionScore(result, definitionSubject) }
+        : scoreSearchResult(result, query);
+      if (!relevance.score || relevance.relevant === false) continue;
       candidates.push({
         ...result,
         provider: group.provider,

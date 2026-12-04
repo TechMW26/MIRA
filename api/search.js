@@ -597,7 +597,7 @@ export async function POST(req) {
   const guarded = guardRequest(req, { limit: 30, windowMs: 60_000, key: 'search' });
   if (guarded) return guarded;
   try {
-    const { query, relevanceQuery, includeMedia = true, mediaQuery, anchor, strictAnchor = false, freshness = false } = await req.json();
+    const { query, relevanceQuery, definitionSubject, includeMedia = true, mediaQuery, anchor, strictAnchor = false, freshness = false } = await req.json();
     if (!query?.trim()) return new Response(JSON.stringify({ error: 'Query required', results: [] }), { status: 400 });
     const searchQuery = query.trim();
     const mediaSearchQuery = String(mediaQuery || searchQuery).trim();
@@ -631,13 +631,14 @@ export async function POST(req) {
       { provider: 'google-news', results: gnews, weight: fresh ? 2.5 : 1 },
     ];
     const rankingQuery = String(relevanceQuery || anchor || searchQuery).trim();
-    let results = fuseSearchProviders(providerGroups, rankingQuery, 10);
+    const definition = typeof definitionSubject === 'string' ? definitionSubject.trim().slice(0, 100) : '';
+    let results = fuseSearchProviders(providerGroups, rankingQuery, 10, definition);
     if (fresh) results = rankFreshResults(results, window);
     else results = results.slice(0, 8);
     const activeProviders = providerGroups.filter((group) => group.results?.length).map((group) => group.provider);
     const source = results.length ? `fused:${activeProviders.join('+')}` : 'none';
 
-    if (strictAnchor) {
+    if (strictAnchor && !definition) {
       results = filterByAnchor(results, anchorScope, (r) => `${r.title || ''} ${r.snippet || ''} ${r.url || ''}`, true);
     }
 

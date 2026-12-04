@@ -39,11 +39,27 @@ function nativeReceiptMessages(turn) {
   return messages;
 }
 
-export async function requestScriptNinja({messages, tools = [], maxTokens, signal, model}) {
+export async function requestScriptNinja(params) {
+  const timeout = AbortSignal.timeout(90_000);
+  const signal = params.signal ? AbortSignal.any([params.signal, timeout]) : timeout;
+  try {
+    return await requestCompletion(params, signal);
+  } catch (error) {
+    if (!error.parallelSearches) throw error;
+    signal.throwIfAborted();
+    // The host executes one call per turn. Ask for one query for the user's
+    // question rather than executing just the first of several proposed calls.
+    return requestCompletion({
+      ...params,
+      tools: params.tools.filter(tool => tool?.function?.name === 'web.search'),
+      messages: [...params.messages, { role: 'system', content: 'The proposed parallel searches have not run. Return exactly one native web search call with the single best query for the current user question. Wait for the result before answering.' }],
+    }, signal, true);
+  }
+}
+
+async function requestCompletion({messages, tools = [], maxTokens, model}, signal, requireSingleSearch = false) {
   const key = String(process.env.SCRIPT_NINJA_KEY || '').trim();
   if (!key) throw new Error('Script Ninja is not configured.');
-  const timeout = AbortSignal.timeout(90_000);
-  const requestSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
   const limit = Number(maxTokens ?? process.env.SCRIPT_NINJA_MAX_TOKENS);
   const structured = tools.filter(tool => nativeTools.has(tool?.function?.name));
   const hostTools = tools.filter(tool => !nativeTools.has(tool?.function?.name));
@@ -55,11 +71,11 @@ export async function requestScriptNinja({messages, tools = [], maxTokens, signa
   const response = await fetch(SCRIPT_NINJA_URL, {
     method: 'POST',
     headers: {Authorization: `Bearer ${key}`, 'Content-Type': 'application/json'},
-    signal: requestSignal,
+    signal,
     body: JSON.stringify({
       model: resolveScriptNinjaModel(model),
       messages: hostTools.length ? [
-        {role: 'system', content: `Available host tools (schemas only): ${JSON.stringify(hostTools)}. For functions listed in the native tools field, use native function calling. When a tool is needed, return exactly [MIRA_TOOL: {"name":"tool.name","arguments":{...}}] using a listed name and valid arguments. Do not claim execution before the host supplies results.`},
+        {role: 'system', content: `Available host tools (schemas only): ${JSON.stringify(hostTools)}. Choose at most one tool per turn. Use native function calling for native tools. For a host tool, return exactly [MIRA_TOOL: {"name":"tool.name","arguments":{...}}] using a listed name and valid arguments. Wait for its result before answering.`},
         ...conversation,
       ] : conversation,
       stream: false,
@@ -96,15 +112,17 @@ export async function requestScriptNinja({messages, tools = [], maxTokens, signa
   if (choice?.finish_reason === 'content_filter' || (typeof message?.refusal === 'string' && message.refusal.trim())) {
     return { model: model === 'mira-pro' ? 'mira-pro' : 'mira-fast', message: { content: message?.refusal || 'I can’t complete that request.' }, done: true, done_reason: 'content_filter' };
   }
-  if (message?.tool_calls?.length) {
-    const calls = message.tool_calls;
-    const fn = calls[0]?.function;
-    const offered = structured.find(tool => alias(tool.function.name) === fn?.name);
-    let args;
-    try { args = JSON.parse(fn?.arguments); } catch { /* incomplete JSON is not executable */ }
-    if (calls.length !== 1 || !offered || !validCallId(calls[0].id) || choice.finish_reason === 'length'
-      || !validArguments(args, offered.function.parameters)) {
-      throw Object.assign(new Error('The model returned an invalid tool call.'), { status: 422, code: 'mira_invalid_tool_call' });
+  if (message?.tool_calls?.length || requireSingleSearch) {
+    const calls = Array.isArray(message?.tool_calls) ? message.tool_calls : [];
+    const valid = calls.length > 0 && choice?.finish_reason !== 'length' && calls.every(call => {
+      const offered = structured.find(tool => alias(tool.function.name) === call?.function?.name);
+      if (!offered || !validCallId(call.id)) return false;
+      try { return validArguments(JSON.parse(call.function.arguments), offered.function.parameters); }
+      catch { return false; }
+    });
+    if (!valid || calls.length !== 1) {
+      const parallelSearches = valid && calls.length > 1 && calls.every(call => call.function.name === alias('web.search'));
+      throw Object.assign(new Error('The model returned an invalid tool call.'), { status: 422, code: 'mira_invalid_tool_call', parallelSearches });
     }
   }
   if (!message || (!String(message.content || '').trim() && !message.tool_calls?.length)) {
