@@ -16,7 +16,7 @@ test('verifies the literal name before answering a public definition', () => {
     const policy = decideRetrievalPolicy({ definitionSubject: subject });
     assert.equal(policy.definitionSubject, name);
     assert.equal(policy.search, true);
-    assert.equal(policy.includeMedia, false);
+    assert.equal(policy.includeMedia, true);
     for (const guard of ['researchDeclined', 'websiteInspection', 'directConversation', 'hasAuthoritativeContext']) {
       const disabled = decideRetrievalPolicy({ definitionSubject: subject, [guard]: true });
       assert.equal(disabled.search, false);
@@ -57,7 +57,7 @@ test('other work keeps its normal tools and conversational routing', () => {
 test('classifier hints leave text search decisions to the model', () => {
   assert.deepEqual(decideRetrievalPolicy({ engineNeedsSearch: true }), {
     search: false,
-    includeMedia: false,
+    includeMedia: true,
     allowSearchTool: true,
     searchPriority: false,
   });
@@ -78,7 +78,7 @@ test('explicit media needs prioritize the model search tool', () => {
   });
   assert.deepEqual(decideRetrievalPolicy({ engineNeedsSearch: true, contextualMedia: true }), {
     search: false,
-    includeMedia: false,
+    includeMedia: true,
     allowSearchTool: true,
     searchPriority: false,
   });
@@ -114,7 +114,7 @@ test('website inspection and greetings bypass generic retrieval', () => {
 test('manual web mode asks the model to call search instead of prefetching', () => {
   assert.deepEqual(decideRetrievalPolicy({ manualSearch: true }), {
     search: false,
-    includeMedia: false,
+    includeMedia: true,
     allowSearchTool: true,
     searchPriority: true,
   });

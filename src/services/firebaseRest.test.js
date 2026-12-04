@@ -56,3 +56,20 @@ test('loads a snapshot without sending browser credentials', async () => {
   assert.equal(request.options.credentials, 'omit');
   assert.deepEqual(children, [{ id: 'first', name: 'CANACT' }]);
 });
+
+test('a reference update cannot overwrite a message deleted or changed since it was read', async () => {
+  const tag = '"first-version"';
+  const get = async (_url, { headers }) => {
+    assert.equal(headers['X-Firebase-ETag'], 'true');
+    return Response.json({ content: 'First answer' }, { headers: { ETag: tag } });
+  };
+  const snap = await fetchFirebaseSnapshot('https://example.firebaseio.com', 'messages/chat/item', { withEtag: true, fetchImpl: get });
+  const write = async (_url, { headers, method }) => {
+    assert.equal(method, 'PUT');
+    assert.equal(headers['if-match'], tag);
+    return new Response(null, { status: 412 });
+  };
+  await assert.rejects(writeFirebaseValue('https://example.firebaseio.com', 'messages/chat/item', { ...snap.val(), media: {} }, {
+    ifMatch: snap.etag, fetchImpl: write,
+  }), /412/);
+});

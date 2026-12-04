@@ -304,7 +304,52 @@ function mergeDeepResults(payloads = [], query = '', definitionSubject = '') {
     : rankSearchResults(results, query, 16);
 }
 
-async function crawlSearchResults(results = [], signal) {
+// Media belongs to the lookup that returned it. Keep the source and original
+// URL together across retries, crawls and parallel research steps.
+export function mergeReferenceMedia(...collections) {
+  const media = {};
+  for (const kind of ['images', 'videos', 'articles']) {
+    const items = new Map();
+    for (const collection of collections) {
+      for (const item of Array.isArray(collection?.[kind]) ? collection[kind] : []) {
+        if (!item || typeof item.url !== 'string' || !/^https?:\/\//i.test(item.url)) continue;
+        const key = item.url;
+        if (!items.has(key)) items.set(key, item);
+      }
+    }
+    media[kind] = [...items.values()];
+  }
+  return media;
+}
+
+export function referenceMediaForSearch(data, query) {
+  const articles = (data.results || []).map(({ url, title, type, publishedAt }) => ({
+    url, title: title || url, type: type || 'article', ...(publishedAt ? { publishedAt } : {}),
+  }));
+  const media = mergeReferenceMedia(data.media, { articles });
+  return Object.values(media).some(items => items.length) ? { ...media, query } : null;
+}
+
+function definitionMedia(results, subject, media) {
+  const pageKey = url => String(url || '').replace(/\/$/, '');
+  const pages = new Set(results.map(result => pageKey(result.url)));
+  const hostname = value => {
+    try { return new URL(value).hostname.toLowerCase().replace(/^www\./, ''); }
+    catch { return ''; }
+  };
+  const hosts = new Set(results.map(result => hostname(result.url)));
+  // The exact-name route selects one publisher. Keep references from that
+  // publisher (including its home page), never a discarded namesake's gallery.
+  const publisherSelected = hasMatchingPublisher(results, subject);
+  const keep = url => pages.has(pageKey(url)) || (publisherSelected && hosts.has(hostname(url)));
+  return {
+    images: media.images.filter(item => keep(item.source)),
+    videos: media.videos.filter(item => keep(item.source) || pages.has(pageKey(item.url))),
+    articles: media.articles.filter(item => pages.has(pageKey(item.url))),
+  };
+}
+
+async function crawlSearchResults(results = [], signal, { includeMedia = false, anchor = '' } = {}) {
   const urls = results
     .map((result) => result?.url)
     .filter((url) => /^https?:\/\//i.test(url || ''))
@@ -314,7 +359,7 @@ async function crawlSearchResults(results = [], signal) {
     const response = await fetch('/api/crawl', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ urls }),
+      body: JSON.stringify({ urls, ...(includeMedia ? { includeMedia, anchor } : {}) }),
       signal,
     });
     const payload = await response.json().catch(() => ({}));
@@ -325,13 +370,30 @@ async function crawlSearchResults(results = [], signal) {
   }
 }
 
+// Old messages have citation URLs but no gallery. The user can retrieve just
+// those public pages without resending the conversation or regenerating text.
+export async function loadCitedMedia(urls, signal) {
+  const collections = [];
+  let readable = false;
+  for (let start = 0; start < urls.length; start += 5) {
+    signal?.throwIfAborted();
+    const deadline = AbortSignal.timeout(25_000);
+    const batchSignal = signal ? AbortSignal.any([signal, deadline]) : deadline;
+    const pages = await crawlSearchResults(urls.slice(start, start + 5).map(url => ({ url })), batchSignal, { includeMedia: true });
+    const available = pages.filter(page => page.accessStatus === 'ok');
+    if (available.length) readable = true;
+    collections.push(...available.map(page => page.media));
+  }
+  if (!readable) throw new Error('The cited pages could not be reached. Please try again.');
+  return mergeReferenceMedia(...collections);
+}
+
 async function searchWebDeep(payload = {}, options = {}) {
   const queries = buildDeepResearchQueries(payload?.query);
   const searches = await Promise.allSettled(queries.map((query, index) => searchWebOnce({
     ...payload,
     query,
     anchor: payload.anchor || payload.query,
-    includeMedia: index === 0 && Boolean(payload.includeMedia),
     deepResearch: false,
   }, {
     ...options,
@@ -345,7 +407,7 @@ async function searchWebDeep(payload = {}, options = {}) {
     throw failure?.reason || new Error('Deep web research failed.');
   }
   const results = mergeDeepResults(payloads, payload.query, payload.definitionSubject);
-  const pages = payload.crawl === false ? [] : await crawlSearchResults(results, options.signal);
+  const pages = payload.crawl === false ? [] : await crawlSearchResults(results, options.signal, payload);
   const pagesByUrl = new Map(pages.map((page) => [String(page.url || '').replace(/\/+$/, ''), page]));
   const enrichedResults = results.map((result) => {
     const page = pagesByUrl.get(String(result.url || '').replace(/\/+$/, ''));
@@ -361,6 +423,7 @@ async function searchWebDeep(payload = {}, options = {}) {
   return {
     ...first,
     results: enrichedResults,
+    ...(payload.includeMedia ? { media: mergeReferenceMedia(...payloads.map(item => item.media), ...pages.filter(page => page.accessStatus === 'ok').map(page => page.media)) } : {}),
     source: `deep:${payloads.map((item) => item.source).filter(Boolean).join('+') || 'search'}`,
     research: {
       deep: true,
@@ -392,11 +455,18 @@ export async function searchWeb(payload = {}, options = {}) {
       const publisher = await searchWebOnce({ ...payload, query: `"${subject}" official website` }, {
         ...options, retryEmpty: false, attemptsPerQuery: 1,
       });
-      data = { ...data, results: selectDefinitionEvidence([...publisher.results, ...data.results], subject) };
+      data = {
+        ...data,
+        results: selectDefinitionEvidence([...publisher.results, ...data.results], subject),
+        ...(payload.includeMedia ? { media: mergeReferenceMedia(publisher.media, data.media) } : {}),
+      };
     } catch (error) {
       options.signal?.throwIfAborted();
       if (error?.name === 'AbortError') throw error;
     }
+  }
+  if (payload.includeMedia) {
+    data = { ...data, media: definitionMedia(data.results, subject, mergeReferenceMedia(data.media)) };
   }
   const first = data.results[0];
   if (payload.crawl === false || !first) return data;
@@ -407,7 +477,7 @@ export async function searchWeb(payload = {}, options = {}) {
   const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
   let pages;
   try {
-    pages = await crawlSearchResults([first], signal);
+    pages = await crawlSearchResults([first], signal, { includeMedia: payload.includeMedia, anchor: subject });
   } catch (error) {
     options.signal?.throwIfAborted();
     if (!timeout.aborted) throw error;
@@ -415,6 +485,9 @@ export async function searchWeb(payload = {}, options = {}) {
   }
   const page = pages.find(row => row?.accessStatus === 'ok'
     && String(row.url).replace(/\/$/, '') === first.url.replace(/\/$/, ''));
+  if (payload.includeMedia && page?.media) {
+    data = { ...data, media: mergeReferenceMedia(data.media, page.media) };
+  }
   const pageText = cleanSearchEvidenceText(page?.content || '', 12_000);
   if (!pageText) return data;
   return { ...data, results: [

@@ -10,6 +10,8 @@ import {
 import { expandCompoundWords, fuseSearchProviders } from '../src/services/searchRelevance.js';
 import { searchJina } from './_jinaSearch.js';
 import { guardRequest } from './_requestSecurity.js';
+import { fetchPublisherMedia, selectPublisherPages } from './_publisherMedia.js';
+import { publicMediaUrl, publisherVideo } from '../src/services/publisherMedia.js';
 
 const BRAVE_KEY = process.env.BRAVE_SEARCH_API_KEY;
 const GOOGLE_KEY = process.env.GOOGLE_SEARCH_API_KEY;
@@ -217,11 +219,11 @@ function parseBingImageMetadata(html = '', query = '', anchorScope = null, stric
     }
     const original = meta.murl || '';
     const thumbnail = meta.turl || original;
-    const source = meta.purl || `https://www.bing.com/images/search?q=${encodeURIComponent(query)}`;
+    const source = meta.purl;
     const title = cleanImageText(meta.t || meta.desc || '');
     const desc = cleanImageText(meta.desc || '');
     const key = original || thumbnail;
-    if (!key || seen.has(key)) continue;
+    if (!source || !key || seen.has(key)) continue;
     seen.add(key);
     items.push({
       url: original || thumbnail,
@@ -426,7 +428,7 @@ async function searchYouTube(query, anchorScope = null, strictAnchor = false) {
       const relevant = scored.filter((v) => v.score >= required);
       if (relevant.length) filtered = relevant;
     }
-    const final = filtered.slice(0, 6).map(({ id, title }) => ({
+    const final = filtered.map(({ id, title }) => ({
       platform: 'youtube',
       videoId: id,
       title,
@@ -473,121 +475,19 @@ async function searchInstagram(query) {
   } catch { return null; }
 }
 
-// === Open-Graph media extraction from already-returned article URLs ===
-// These yield the most topic-relevant images (and sometimes videos), because
-// each article URL is already a known-good search hit for the user's query.
-function extractOgMedia(html, baseUrl) {
-  const pick = (re) => {
-    const m = html.match(re);
-    if (!m) return '';
-    const raw = m[1].replace(/&amp;/g, '&');
-    try { return new URL(raw, baseUrl).toString(); } catch { return ''; }
-  };
-  const image =
-    pick(/<meta[^>]+property=["']og:image["'][^>]+content=["']([^"']+)["']/i) ||
-    pick(/<meta[^>]+content=["']([^"']+)["'][^>]+property=["']og:image["']/i) ||
-    pick(/<meta[^>]+name=["']twitter:image["'][^>]+content=["']([^"']+)["']/i);
-  const video =
-    pick(/<meta[^>]+property=["']og:video:secure_url["'][^>]+content=["']([^"']+)["']/i) ||
-    pick(/<meta[^>]+property=["']og:video:url["'][^>]+content=["']([^"']+)["']/i) ||
-    pick(/<meta[^>]+property=["']og:video["'][^>]+content=["']([^"']+)["']/i);
-  const title =
-    (html.match(/<meta[^>]+property=["']og:title["'][^>]+content=["']([^"']+)["']/i)?.[1] || '')
-      .replace(/&amp;/g, '&').replace(/&#39;/g, "'").replace(/&quot;/g, '"').slice(0, 140);
-  return { image, video, title };
-}
-
-async function enrichFromArticles(results) {
-  const articleHits = (results || []).filter((r) => r.url && /^https?:\/\//i.test(r.url)).slice(0, 3);
-  if (!articleHits.length) return { images: [], videos: [] };
-  const fetched = await Promise.all(articleHits.map(async (r) => {
-    try {
-      const res = await fetch(r.url, {
-        headers: { 'User-Agent': UA, 'Accept-Language': 'en-US,en;q=0.9' },
-        signal: AbortSignal.timeout(3000),
-      });
-      if (!res.ok) return null;
-      const ct = res.headers.get('content-type') || '';
-      if (!/text\/html/i.test(ct)) return null;
-      // Cap body size to avoid huge pages.
-      const reader = res.body?.getReader?.();
-      if (!reader) {
-        const html = (await res.text()).slice(0, 250000);
-        return { html, source: r };
-      }
-      let received = 0;
-      const chunks = [];
-      while (received < 250000) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        chunks.push(value);
-        received += value.length;
-      }
-      try { reader.cancel(); } catch { /* no-op */ }
-      const html = new TextDecoder().decode(
-        chunks.length === 1 ? chunks[0] : Buffer.concat(chunks.map((c) => Buffer.from(c)))
-      );
-      return { html, source: r };
-    } catch { return null; }
-  }));
-
-  const images = [];
-  const videos = [];
-  const seenImg = new Set();
-  const seenVid = new Set();
-  for (const f of fetched) {
-    if (!f) continue;
-    const og = extractOgMedia(f.html, f.source.url);
-    if (og.image && !seenImg.has(og.image)) {
-      seenImg.add(og.image);
-      images.push({
-        url: og.image,
-        thumbnail: og.image,
-        title: og.title || f.source.title || '',
-        source: f.source.url,
-      });
-    }
-    if (og.video && !seenVid.has(og.video)) {
-      seenVid.add(og.video);
-      videos.push({
-        platform: 'article',
-        url: og.video,
-        embed: og.video, // direct mp4/iframe URL
-        thumbnail: og.image || '',
-        title: og.title || f.source.title || '',
-      });
-    }
-  }
-  return { images, videos };
-}
-
 async function searchBingImages(query, anchorScope = null, strictAnchor = false) {
   try {
     const variants = imageQueryVariants(query, anchorScope);
-    const re = /https:\/\/tse\d\.mm\.bing\.net\/th\/id\/[A-Za-z0-9._-]+(?:\?[^"'\s)<>]+)?/g;
-    for (const variant of variants) {
+    const budget = AbortSignal.timeout(3000);
+    for (const variant of variants.slice(0, 2)) {
       const res = await fetch(
         `https://www.bing.com/images/search?q=${encodeURIComponent(variant)}&form=HDRSC2&first=1`,
-        { headers: { 'User-Agent': UA, 'Accept-Language': 'en-US,en;q=0.9' }, signal: AbortSignal.timeout(8000) }
+        { headers: { 'User-Agent': UA, 'Accept-Language': 'en-US,en;q=0.9' }, signal: budget }
       );
       if (!res.ok) continue;
       const html = await res.text();
       const metadataImages = parseBingImageMetadata(html, variant, anchorScope, strictAnchor);
-      if (metadataImages.length) return metadataImages.slice(0, 6);
-      if (strictAnchor) continue;
-      // Bing serves image previews from tse[0-9].mm.bing.net CDN. These URLs are
-      // hot-linkable, render fine in <img>, and survive Bing's anti-scraping HTML
-      // changes (the structured m="{...}" attribute is no longer reliable).
-      const seen = new Set();
-      const out = [];
-      for (const m of html.matchAll(re)) {
-        const url = m[0];
-        if (seen.has(url)) continue;
-        seen.add(url);
-        out.push({ url, thumbnail: url, title: '', source: `https://www.bing.com/images/search?q=${encodeURIComponent(variant)}` });
-        if (out.length >= 6) break;
-      }
-      if (out.length) return out;
+      if (metadataImages.length) return metadataImages;
     }
     return null;
   } catch { return null; }
@@ -600,9 +500,13 @@ export async function POST(req) {
     const { query, relevanceQuery, definitionSubject, includeMedia = true, mediaQuery, anchor, strictAnchor = false, freshness = false } = await req.json();
     if (!query?.trim()) return new Response(JSON.stringify({ error: 'Query required', results: [] }), { status: 400 });
     const searchQuery = query.trim();
+    const definition = typeof definitionSubject === 'string' ? definitionSubject.trim().slice(0, 100) : '';
     const mediaSearchQuery = String(mediaQuery || searchQuery).trim();
     const anchorScope = buildAnchorScope(anchor || mediaSearchQuery);
     const shouldFetchMedia = includeMedia !== false;
+    // Definition answers describe one documented referent, so their gallery
+    // comes from the same evidence pages used to identify it.
+    const searchMediaIndependently = shouldFetchMedia && !definition;
     const fresh = detectFreshnessIntent(searchQuery, freshness);
     const window = freshnessWindow(searchQuery);
 
@@ -615,9 +519,9 @@ export async function POST(req) {
       searchGoogleNews(searchQuery),
       searchDDG(searchQuery),
       searchDDGHtml(searchQuery),
-      shouldFetchMedia ? searchYouTube(mediaSearchQuery, anchorScope, strictAnchor) : Promise.resolve(null),
-      shouldFetchMedia ? searchBingImages(mediaSearchQuery, anchorScope, strictAnchor) : Promise.resolve(null),
-      shouldFetchMedia ? searchInstagram(mediaSearchQuery) : Promise.resolve(null),
+      searchMediaIndependently ? searchYouTube(mediaSearchQuery, anchorScope, strictAnchor) : null,
+      searchMediaIndependently ? searchBingImages(mediaSearchQuery, anchorScope, strictAnchor) : null,
+      searchMediaIndependently ? searchInstagram(mediaSearchQuery) : null,
     ]);
 
     const providerGroups = [
@@ -631,7 +535,6 @@ export async function POST(req) {
       { provider: 'google-news', results: gnews, weight: fresh ? 2.5 : 1 },
     ];
     const rankingQuery = String(relevanceQuery || anchor || searchQuery).trim();
-    const definition = typeof definitionSubject === 'string' ? definitionSubject.trim().slice(0, 100) : '';
     let results = fuseSearchProviders(providerGroups, rankingQuery, 10, definition);
     if (fresh) results = rankFreshResults(results, window);
     else results = results.slice(0, 8);
@@ -644,12 +547,20 @@ export async function POST(req) {
 
     // Search providers have already resolved these URLs. Avoid blocking the
     // response on a second HEAD request to every result; only enrich media.
-    const og = shouldFetchMedia
-      ? await enrichFromArticles(results)
-      : { images: [], videos: [] };
+    const { pages } = selectPublisherPages(results, definition);
+    const mediaEvidence = definition ? pages : results;
+    const publisherMedia = shouldFetchMedia
+      ? await Promise.all(pages.filter(page => !publisherVideo(page.url))
+        .map(page => fetchPublisherMedia(page, definition || anchorScope.phrase, req.signal)))
+      : [];
+    const sourceImages = publisherMedia.flatMap(media => media.images);
+    const sourceVideos = publisherMedia.flatMap(media => media.videos);
+    const indexedVideos = shouldFetchMedia
+      ? mediaEvidence.map(result => publisherVideo(result.url, result.title, result.url)).filter(Boolean)
+      : [];
 
     let resolvedBingImages = bingImages || [];
-    if (shouldFetchMedia && strictAnchor) {
+    if (searchMediaIndependently && strictAnchor && !sourceImages.length && !resolvedBingImages.length) {
       const resultImageQuery = buildResultAnchoredImageQuery(results, anchorScope, mediaSearchQuery);
       if (resultImageQuery && resultImageQuery !== mediaSearchQuery) {
         const resultAnchoredImages = await searchBingImages(resultImageQuery, anchorScope, true);
@@ -660,10 +571,10 @@ export async function POST(req) {
     }
 
     const articleMedia = highConfidenceMedia(
-      results,
+      shouldFetchMedia ? mediaEvidence.filter(item => publicMediaUrl(item.url) && !publisherVideo(item.url)) : [],
       anchorScope,
       (item) => `${item.title || ''} ${item.snippet || ''} ${item.url || ''}`,
-    ).slice(0, 6).map((item) => ({
+    ).map((item) => ({
       type: classifyArticle(item),
       title: item.title || '',
       snippet: item.snippet || '',
@@ -672,35 +583,32 @@ export async function POST(req) {
       confidence: item.confidence,
     }));
 
-    // Image ordering: article og:image (most relevant) → Bing CDN thumbs (filler).
+    // Surface media from the retrieved publisher before independent search hits.
     const seenImg = new Set();
     const mergedImages = [];
-    const confidentImages = highConfidenceMedia(
-      [...og.images, ...resolvedBingImages],
+    const discoveredImages = highConfidenceMedia(
+      resolvedBingImages,
       anchorScope,
       (item) => `${item.title || ''} ${item.source || ''} ${item.url || ''}`,
     );
-    for (const im of confidentImages) {
-      if (!im.url || seenImg.has(im.url)) continue;
+    for (const im of [...sourceImages, ...discoveredImages]) {
+      if (!publicMediaUrl(im.url) || !publicMediaUrl(im.source) || !publicMediaUrl(im.thumbnail || im.url) || seenImg.has(im.url)) continue;
       seenImg.add(im.url);
       mergedImages.push(im);
-      if (mergedImages.length >= 8) break;
     }
 
-    // Video ordering: YouTube → Instagram → article-embedded videos.
     const seenVid = new Set();
     const mergedVideos = [];
-    const confidentVideos = highConfidenceMedia(
-      [...(videos || []), ...(instagram || []), ...og.videos],
+    const discoveredVideos = highConfidenceMedia(
+      [...indexedVideos, ...(videos || []), ...(instagram || [])],
       anchorScope,
       (item) => `${item.title || ''} ${item.url || ''}`,
     );
-    for (const v of confidentVideos) {
+    for (const v of [...sourceVideos, ...discoveredVideos]) {
       const key = v.url || v.embed;
       if (!key || seenVid.has(key)) continue;
       seenVid.add(key);
-      mergedVideos.push(v);
-      if (mergedVideos.length >= 8) break;
+      mergedVideos.push({ ...v, source: v.source || v.url });
     }
 
     const media = { videos: mergedVideos, images: mergedImages, articles: articleMedia };

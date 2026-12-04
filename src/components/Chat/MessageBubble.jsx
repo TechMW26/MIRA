@@ -7,7 +7,7 @@ import CodeBlock from './CodeBlock';
 import MindMap from './MindMap';
 import Chart from './Chart';
 import ParticleText from './ParticleText';
-import RelatedMedia from './RelatedMedia';
+import { MessageReferenceMedia } from './RelatedMedia';
 import UserAvatar from '../common/UserAvatar';
 import { sanitizeDocumentContent } from '../../utils/documentContent.js';
 import { executeDesktopTool } from '../../services/desktopBridge.js';
@@ -869,7 +869,7 @@ function EditPromptModal({ open, initialValue, onClose, onSave }) {
   );
 }
 
-function MessageBubble({ message, isLast, onRetry, onEdit, webSearch = false, isSearching = false, taskWorkflow = null, userProfile = null }) {
+function MessageBubble({ message, isLast, onRetry, onEdit, onLoadReferenceMedia, webSearch = false, isSearching = false, taskWorkflow = null, userProfile = null }) {
   const isUser = message.role === 'user';
   const messageAuthor = message.author?.uid ? message.author : userProfile;
   const authorName = messageAuthor?.displayName || messageAuthor?.email || 'User';
@@ -1164,8 +1164,8 @@ function MessageBubble({ message, isLast, onRetry, onEdit, webSearch = false, is
                   onExport={handleExport}
                 />
               )}
-              {message.media && !message.isStreaming && (
-                <RelatedMedia media={message.media} />
+              {!message.isStreaming && (
+                <MessageReferenceMedia key={message.id} message={message} onLoadReferenceMedia={onLoadReferenceMedia} />
               )}
               {!message.isStreaming && Array.isArray(message.workspaceChanges) && message.workspaceChanges.length > 0 && (
                 <WorkspaceChangeActions changes={message.workspaceChanges} />

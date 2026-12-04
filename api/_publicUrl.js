@@ -1,38 +1,7 @@
 import { lookup } from 'node:dns/promises';
 
-const HTTP_PROTOCOLS = new Set(['http:', 'https:']);
-
-export function isPrivateHostname(hostname) {
-  if (!hostname) return true;
-  const h = String(hostname).toLowerCase().replace(/^\[|\]$/g, '');
-  if (h === 'localhost' || h.endsWith('.localhost') || h === '0' || h === '0.0.0.0') return true;
-  if (h.endsWith('.local') || h.endsWith('.internal') || h.endsWith('.lan')) return true;
-  if (h === '::1' || h === '::' || h.startsWith('fc') || h.startsWith('fd') || h.startsWith('fe80')) return true;
-  if (h.startsWith('::ffff:')) return isPrivateHostname(h.slice(7));
-  const match = h.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
-  if (match) {
-    const octets = match.slice(1).map(Number);
-    if (octets.some((value) => value > 255)) return true;
-    const [a, b] = octets;
-    if (a === 10 || a === 127 || a === 0) return true;
-    if (a === 169 && b === 254) return true;
-    if (a === 172 && b >= 16 && b <= 31) return true;
-    if (a === 192 && b === 168) return true;
-    if (a === 100 && b >= 64 && b <= 127) return true;
-    if (a >= 224) return true;
-  }
-  return false;
-}
-
-export function validatePublicHttpUrl(value = '') {
-  let parsed;
-  try { parsed = new URL(String(value || '').trim()); } catch { return null; }
-  if (!HTTP_PROTOCOLS.has(parsed.protocol) || isPrivateHostname(parsed.hostname)) return null;
-  parsed.username = '';
-  parsed.password = '';
-  parsed.hash = '';
-  return parsed;
-}
+import { isPrivateHostname, validatePublicHttpUrl } from '../src/services/publicWebUrl.js';
+export { isPrivateHostname, validatePublicHttpUrl };
 
 async function resolvesPublicly(target) {
   try {
@@ -65,4 +34,24 @@ export async function fetchPublicUrl(initialTarget, {
     target = redirected;
   }
   throw new Error('The URL redirected too many times.');
+}
+
+export async function readLimitedText(response, maxBytes = 1_500_000) {
+  if (!response.body?.getReader) return (await response.text()).slice(0, maxBytes);
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let total = 0;
+  let output = '';
+  try {
+    while (total < maxBytes) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const remaining = Math.min(value.byteLength, maxBytes - total);
+      output += decoder.decode(value.subarray(0, remaining), { stream: total + remaining < maxBytes });
+      total += remaining;
+    }
+  } finally {
+    await reader.cancel().catch(() => {});
+  }
+  return output;
 }

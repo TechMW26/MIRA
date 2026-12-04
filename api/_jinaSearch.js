@@ -129,12 +129,13 @@ function accessStatus(status, content = '') {
   return status >= 400 ? 'unavailable' : 'ok';
 }
 
-export async function readJinaUrl(url, { signal } = {}) {
+export async function readJinaUrl(url, { signal, includeMedia = false } = {}) {
   const key = jinaKey();
   if (!key) return null;
   const normalizedUrl = String(url || '').trim();
   if (!normalizedUrl) return null;
-  const cached = READER_CACHE.get(normalizedUrl);
+  const cacheKey = JSON.stringify([normalizedUrl, includeMedia]);
+  const cached = READER_CACHE.get(cacheKey);
   if (cached?.expiresAt > Date.now()) return cached.page;
   try {
     const response = await fetch(`${JINA_READER_URL}${normalizedUrl}`, {
@@ -142,7 +143,8 @@ export async function readJinaUrl(url, { signal } = {}) {
         Authorization: `Bearer ${key}`,
         Accept: 'application/json',
         'X-Return-Format': 'markdown',
-        'X-Retain-Images': 'none',
+        'X-Retain-Images': includeMedia ? 'all' : 'none',
+        ...(includeMedia ? {'X-With-Images-Summary':'true'} : {}),
         'X-With-Links-Summary': 'true',
       },
       signal: boundedSignal(signal, 15_000),
@@ -159,11 +161,12 @@ export async function readJinaUrl(url, { signal } = {}) {
       summary: cleanText(page.description || page.summary || content, 2_400),
       content,
       links: page.links && typeof page.links === 'object' ? page.links : [],
+      ...(includeMedia && page.images && typeof page.images === 'object' ? {images:page.images} : {}),
       status: response.status,
       accessStatus: accessStatus(response.status, content),
       provider: 'jina-reader',
     };
-    setBoundedCache(READER_CACHE, normalizedUrl, {
+    setBoundedCache(READER_CACHE, cacheKey, {
       page: result,
       expiresAt: Date.now() + READER_CACHE_TTL_MS,
     });

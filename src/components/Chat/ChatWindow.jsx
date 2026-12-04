@@ -181,6 +181,7 @@ export default function ChatWindow({ onMiraExpressionChange, compact = false }) 
     stopGenerating,
     retryMessage,
     editMessage,
+    loadReferenceMedia,
   } = useChat();
   const userProfile = useUserProfile();
   const voiceLanguageRef = useRef(userProfile.preferences?.voiceLanguage || 'en');
@@ -558,6 +559,7 @@ export default function ChatWindow({ onMiraExpressionChange, compact = false }) 
                   isLast={i === displayMessages.length - 1}
                   onRetry={retryMessage}
                   onEdit={editMessage}
+                  onLoadReferenceMedia={loadReferenceMedia}
                   webSearch={webSearch}
                   isGenerating={isGenerating}
                   isSearching={isSearching}

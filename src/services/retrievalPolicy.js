@@ -60,7 +60,6 @@ export function decideRetrievalPolicy({
   mediaRequested = false,
   visualSearch = false,
   contextualSearch = false,
-  contextualMedia = false,
   hasAuthoritativeContext = false,
   definitionSubject = '',
 } = {}) {
@@ -92,7 +91,7 @@ export function decideRetrievalPolicy({
   // questions leave the tool decision to the model.
   return {
     search: Boolean(definitionSubject || mediaRequested || visualSearch),
-    includeMedia: Boolean(searchPriority && (mediaRequested || visualSearch || contextualMedia)),
+    includeMedia: true, // Include references whenever a permitted public lookup actually runs.
     allowSearchTool: true,
     searchPriority,
     ...(definitionSubject ? { definitionSubject } : {}),

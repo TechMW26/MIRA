@@ -1,5 +1,7 @@
 import { readJinaUrl } from './_jinaSearch.js';
-import { fetchPublicUrl, validatePublicHttpUrl } from './_publicUrl.js';
+import { extractPublisherMedia } from '../src/services/publisherMedia.js';
+import { fetchPublisherMedia } from './_publisherMedia.js';
+import { fetchPublicUrl, validatePublicHttpUrl, readLimitedText } from './_publicUrl.js';
 import { guardRequest } from './_requestSecurity.js';
 
 export const config = { maxDuration: 30 };
@@ -49,27 +51,7 @@ function directAccessStatus(status, text = '') {
   return 'ok';
 }
 
-async function readLimitedText(response, maxBytes = 1_500_000) {
-  if (!response.body?.getReader) return (await response.text()).slice(0, maxBytes);
-  const reader = response.body.getReader();
-  const decoder = new TextDecoder();
-  let total = 0;
-  let output = '';
-  try {
-    while (total < maxBytes) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      const remaining = Math.min(value.byteLength, maxBytes - total);
-      output += decoder.decode(value.subarray(0, remaining), { stream: total + remaining < maxBytes });
-      total += remaining;
-    }
-  } finally {
-    await reader.cancel().catch(() => {});
-  }
-  return output;
-}
-
-async function readDirectUrl(url, signal) {
+async function readDirectUrl(url, signal, { includeMedia = false, anchor = '' } = {}) {
   try {
     const timeout = AbortSignal.timeout(12_000);
     const response = await fetchPublicUrl(url, {
@@ -89,6 +71,7 @@ async function readDirectUrl(url, signal) {
       || raw.match(/<meta\b[^>]*content=["']([^"']*)["'][^>]*name=["']description["']/i)?.[1]
       || '', 1_000);
     const content = cleanPageText(raw);
+    const accessStatus = directAccessStatus(response.status, content);
     return {
       url,
       title,
@@ -96,7 +79,9 @@ async function readDirectUrl(url, signal) {
       content,
       links: [],
       status: response.status,
-      accessStatus: directAccessStatus(response.status, content),
+      accessStatus,
+      ...(includeMedia && accessStatus === 'ok' && /html/.test(type)
+        ? { media: extractPublisherMedia(raw, { url: response.url || url, title }, anchor) } : {}),
       provider: 'direct-crawler',
     };
   } catch (error) {
@@ -119,14 +104,31 @@ export async function POST(request) {
     .slice(0, 5);
   if (!urls.length) return json({ error: 'At least one public HTTP(S) URL is required.' }, 400);
 
+  const includeMedia = body.includeMedia === true;
+  const anchor = typeof body.anchor === 'string' ? body.anchor.slice(0, 220) : '';
   const pages = await Promise.all(urls.map(async (url) => {
-    const jinaPage = await readJinaUrl(url, { signal: request.signal });
+    const jinaPage = await readJinaUrl(url, { signal: request.signal, includeMedia });
     if (
       jinaPage
       && jinaPage.status !== 401
       && !['unavailable', 'timed-out', 'rate-limited'].includes(jinaPage.accessStatus)
-    ) return jinaPage;
-    return await readDirectUrl(url, request.signal);
+    ) {
+      const { images, ...page } = jinaPage;
+      if (!includeMedia || page.accessStatus !== 'ok') return page;
+      const rendered = extractPublisherMedia('', {...page, images}, anchor);
+      const direct = await fetchPublisherMedia({ url, title: page.title }, anchor, request.signal);
+      const combine = key => {
+        const items = [...direct[key], ...rendered[key]];
+        const seen = new Set();
+        return items.filter(item => {
+          if (seen.has(item.url)) return false;
+          seen.add(item.url);
+          return true;
+        });
+      };
+      return { ...page, media: {images:combine('images'), videos:combine('videos')} };
+    }
+    return await readDirectUrl(url, request.signal, { includeMedia, anchor });
   }));
   return json({ pages, crawledAt: new Date().toISOString() });
 }

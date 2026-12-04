@@ -225,6 +225,20 @@ export async function updateMessage(convId, msgId, data) {
   await restPatch(`messages/${convId}/${msgId}`, await protectWorkplaceMessage(convId, data, undefined, msgId));
 }
 
+// Compare and set the saved answer so a slow publisher cannot resurrect a
+// deleted message or overwrite an edit from another tab.
+export async function saveCitedMedia(convId, msgId, expectedContent, media, sessionSignal) {
+  const signal = AbortSignal.any([sessionSignal, AbortSignal.timeout(12_000)]);
+  const path = `messages/${convId}/${msgId}`;
+  const snapshot = await fetchFirebaseSnapshot(DATABASE_URL, path, { withEtag: true, signal });
+  const saved = snapshot.val();
+  if (deletedConversationIds.has(convId) || !snapshot.etag || saved?.role !== 'assistant'
+      || saved.isStreaming || saved.privateTalio || saved.content !== expectedContent) {
+    throw new Error('This answer changed. Reopen it to load its references.');
+  }
+  await writeFirebaseValue(DATABASE_URL, path, { ...saved, media }, { ifMatch: snapshot.etag, signal });
+}
+
 export async function deleteMessage(convId, msgId) {
   await restDelete(`messages/${convId}/${msgId}`);
 }

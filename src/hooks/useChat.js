@@ -23,6 +23,7 @@ import {
   deleteConversation,
   addMessage,
   updateMessage,
+  saveCitedMedia,
   deleteMessage,
   updateConversation,
   updateConversationTitle,
@@ -55,8 +56,8 @@ import {
   isPotentialWebSearchControl,
   stripWebSearchControl,
 } from '../services/webSearchControl';
-import { buildEvidenceFallbackAnswer, searchWeb } from '../services/webSearch';
-import { expandCompoundWords } from '../services/searchRelevance.js';
+import { buildEvidenceFallbackAnswer, loadCitedMedia, mergeReferenceMedia, referenceMediaForSearch, searchWeb } from '../services/webSearch';
+import { extractCitedReferenceUrls } from '../services/referenceMedia.js';
 import { formSearchQuery, modelSearchQuery } from '../services/searchQuery';
 import {
   extractBrowserRequest,
@@ -359,48 +360,17 @@ const MEDIA_REQUEST_PATTERN = /\b(video|videos|clip|clips|media|reel|reels|youtu
 const EXPLICIT_MEDIA_SEARCH_PATTERN = /\b(show|find|fetch|get|search|look\s+up|pull|give|include|add)\b[^.!?]{0,70}\b(videos?|clips?|media|images?|photos?|pictures?|reels?)\b|\b(videos?|clips?|media|images?|photos?|pictures?|reels?)\b[^.!?]{0,70}\b(show|find|fetch|get|search|look\s+up|pull|give|include|add)\b/i;
 const EXPLICIT_VISUAL_WEB_SEARCH_PATTERN = /\b(who\s+is\s+this|who\s+is\s+in\s+this\s+image|find\s+this\s+online|find\s+this\s+on\s+the\s+web|search\s+this\s+product|search\s+this\s+image|search\s+this\s+online|look\s+this\s+up|look\s+this\s+up\s+online|check\s+this\s+online|verify\s+this\s+online|find\s+out\s+what\s+product\s+this\s+is|search\s+the\s+web\s+for\s+this|identify\s+this\s+online)\b/i;
 const EXPLICIT_EXTERNAL_SEARCH_PATTERN = /\b(search|browse|look\s+up|find\s+online|web|internet|online|latest|current|today|recent|live|news|verify|fact[-\s]?check|cross[-\s]?check|up[-\s]?to[-\s]?date)\b/i;
-const CONTEXTUAL_DEVICE_MEDIA_PATTERN = /\b(this|that|the)\s+(device|product|tool|item|object|thing|model|prototype|machine|system)\b|\b(tell me more|more about|details about|background on|explain)\b[^.!?]{0,70}\b(this|that|it|device|product|object|thing|model|prototype|machine|system)\b/i;
 const CONTEXT_REFERENCE_PATTERN = /\b(it|its|this|that|these|those|they|them|their|theirs|his|her|hers|same|former|latter|(?:the|this|that)\s+(device|product|tool|item|object|thing|company|brand|manufacturer|maker|producer|person|model|app|software|platform|service|system|prototype|machine|game|studio|developer|publisher|market))\b/i;
 const CONTEXTUAL_WEB_RESEARCH_PATTERN = /\b(company|companies|manufacturer|manufactures?|producer|produces?|producing|maker|made\s+by|built\s+by|created\s+by|developed\s+by|owner|owned\s+by|founder|team|organization|brand|official|website|source|origin|specs?|features?|pricing|price|cost|availability|launch|release|details?|in[-\s]?depth|deep\s+dive|full\s+information|complete\s+information|let\s+me\s+know|tell\s+me\s+more|more\s+about|background|research|explain)\b/i;
 const SHORT_CONTEXT_FOLLOWUP_PATTERN = /\b(are\s+you\s+sure|sure\s+about\s+that|really|seriously|wait|why\??|how\s+so|what\s+do\s+you\s+mean|continue|go\s+on|tell\s+me\s+more|more|elaborate|explain\s+that)\b/i;
 const SEARCH_WORTHY_CONTEXT_PATTERN = /\b(company|manufacturer|maker|producer|brand|official\s+website|specs?|pricing|price|cost|availability|launch|release|latest|current|current\s+status|market|marketplace|research|analysis|revenue|sales|audience|competitors?|who\s+makes|who\s+owns|what\s+company|where\s+to\s+buy|how\s+much|how\s+many)\b/i;
 const TEXT_ENTITY_RESEARCH_PATTERN = /\b(tell\s+me\s+about|tell\s+me\s+more\s+about|details?\s+about|information\s+about|info\s+about|background\s+on|research|explain|what\s+is|what\s+are|what\s+an|what\s+a|what's|overview\s+of|in\s+detail|deep\s+dive|let\s+me\s+know\s+what)\b/i;
-const MEDIA_RELEVANCE_STOPWORDS = new Set([
-  'the', 'a', 'an', 'and', 'or', 'of', 'to', 'for', 'in', 'on', 'with', 'about',
-  'tell', 'show', 'find', 'search', 'images', 'image', 'photos', 'photo', 'videos', 'video',
-  'something', 'more', 'details', 'information', 'latest', 'current',
-]);
-
 function normalizeSearchComparison(value = '') {
   return String(value || '')
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
-}
-
-function filterRelevantMedia(items = [], query = '') {
-  const expandedQuery = expandCompoundWords(String(query || ''));
-  const tokens = Array.from(new Set(
-    expandedQuery
-      .toLowerCase()
-      .replace(/[^a-z0-9\s]/g, ' ')
-      .split(/\s+/)
-      .filter((token) => token.length >= 3 && !MEDIA_RELEVANCE_STOPWORDS.has(token))
-  )).slice(0, 5);
-  if (!tokens.length) return Array.isArray(items) ? items : [];
-  const required = tokens.length >= 2 ? 2 : 1;
-  return (Array.isArray(items) ? items : []).filter((item) => {
-    const haystack = normalizeSearchComparison(expandCompoundWords(
-      `${item?.title || ''} ${item?.source || ''} ${item?.url || ''}`,
-    ));
-    return tokens.reduce((score, token) => score + (haystack.includes(token) ? 1 : 0), 0) >= required;
-  });
-}
-
-function filterHighConfidenceArticles(items = [], query = '') {
-  return filterRelevantMedia(items, query)
-    .filter((item) => Number(item?.confidence || 0) >= 0.55);
 }
 
 function attachmentSignature(attachments = []) {
@@ -666,8 +636,8 @@ function ensureVerifiedDocumentImages(content = '', verifiedImages = []) {
   return nextContent.replace(/\n{3,}/g, '\n\n').trim();
 }
 
-async function fetchDocumentVisualImages(scope) {
-  if (!scope?.query) return [];
+async function fetchDocumentReferences(scope, signal) {
+  if (!scope?.query) return null;
   try {
     const data = await searchWeb({
       query: scope.query,
@@ -678,19 +648,14 @@ async function fetchDocumentVisualImages(scope) {
     }, {
       attemptsPerQuery: 1,
       retryEmpty: true,
+      signal,
     });
-    const images = Array.isArray(data.media?.images) ? data.media.images : [];
-    return images
-      .filter((image) => /^https?:\/\//i.test(image?.thumbnail || image?.url || ''))
-      .slice(0, 3);
+    return referenceMediaForSearch(data, scope.query);
   } catch (err) {
+    signal?.throwIfAborted();
     console.warn('Document image search failed:', err?.message || err);
-    return [];
+    return null;
   }
-}
-
-function wantsContextualDeviceMedia(text = '') {
-  return CONTEXTUAL_DEVICE_MEDIA_PATTERN.test(String(text || ''));
 }
 
 function getRecentContextAnchor(historySource = []) {
@@ -1651,7 +1616,6 @@ export default function useChat() {
         const wantsMediaGallery = isMediaRequest(content);
         const wantsOnlyMediaGallery = isMediaOnlyRequest(content);
         const shouldUseVisualAnchor = needsVisualSearchAnchor(content, hasImages);
-        const shouldAttachContextualMedia = wantsContextualDeviceMedia(content);
         const textResearchMediaScope = buildTextResearchMediaScope(content);
         const shouldUseContextualSearch = needsContextualWebSearch(content, historySource);
         let sharedProjectContext = null;
@@ -1692,12 +1656,11 @@ export default function useChat() {
           mediaRequested: wantsMediaGallery,
           visualSearch: shouldUseVisualAnchor,
           contextualSearch: shouldUseContextualSearch,
-          contextualMedia: shouldAttachContextualMedia || Boolean(textResearchMediaScope),
           hasAuthoritativeContext,
         });
         // A clarification reply is input to the pending task, not a standalone
         // search query. The resumed worker decides what evidence it needs.
-        if (pendingQuestion) { retrievalPolicy.search = false; retrievalPolicy.searchPriority = false; retrievalPolicy.includeMedia = false; }
+        if (pendingQuestion) { retrievalPolicy.search = false; retrievalPolicy.searchPriority = false; }
         if (isWorkplaceChat(convId)) { retrievalPolicy.search = false; retrievalPolicy.searchPriority = false; retrievalPolicy.includeMedia = false; retrievalPolicy.allowSearchTool = false; }
         const agentRuntime = getAgentRuntimeCapabilities();
         const desktopWorkspaceRequest = classifyDesktopWorkspaceRequest(content, agentRuntime);
@@ -2150,10 +2113,12 @@ export default function useChat() {
               const evidence = await searchWeb({
                 query: definitionSubject,
                 definitionSubject,
+                anchor: definitionSubject,
                 requireTextResults: true,
-                includeMedia: false,
+                includeMedia: true,
               }, { signal: researchController.signal, retryEmpty: true, attemptsPerQuery: 1 });
               if (evidence.results?.length) {
+                mediaForMessage = referenceMediaForSearch(evidence, definitionSubject);
                 groundingSearchData = evidence;
                 groundingSearchQuery = definitionSubject;
                 const records = evidence.results.map(({ title, url, snippet }, index) => ({ id: `S${index + 1}`, title, url, excerpt: snippet }));
@@ -2182,7 +2147,6 @@ export default function useChat() {
               // Every real web search returns a complete related-media package.
               // Entity-aware filtering below prevents unrelated embeds from
               // being attached to broad or ambiguous queries.
-              const shouldAttachRelatedMedia = retrievalPolicy.includeMedia;
               const includeMedia = retrievalPolicy.includeMedia;
               const visualScope = visualSearchAnchor ? buildVisualSearchScope(visualSearchAnchor, content) : null;
               const freshnessRequested = needsFreshInformation(content) || needsFreshInformation(searchQuery);
@@ -2236,68 +2200,14 @@ export default function useChat() {
                 }
               }
               const mediaQueryForMessage = visualScope?.mediaQuery || textResearchMediaScope?.mediaQuery || searchQuery;
-              const realVideos = filterRelevantMedia(searchData.media?.videos, mediaQueryForMessage);
-              const realImages = filterRelevantMedia(searchData.media?.images, mediaQueryForMessage);
-              const articleCandidates = [
-                ...(Array.isArray(searchData.media?.articles) ? searchData.media.articles : []),
-                ...(Array.isArray(searchData.results) ? searchData.results.map((result) => ({
-                  ...result,
-                  type: result.type || 'article',
-                  confidence: Number(result.confidence || 1),
-                })) : []),
-              ];
-              const realArticles = filterHighConfidenceArticles(articleCandidates, mediaQueryForMessage)
-                .filter((article, index, articles) => (
-                  articles.findIndex((candidate) => candidate.url === article.url) === index
-                ));
-              const mediaBlock = (() => {
-                if (!shouldAttachRelatedMedia || (!realVideos.length && !realImages.length && !realArticles.length)) return '';
-                const lines = [];
-                if (realVideos.length) {
-                  lines.push('Videos (auto-rendered as embeds below your reply):');
-                  realVideos.slice(0, 6).forEach((v, i) => {
-                    const platform = v.platform || 'web';
-                    const title = (v.title || '').replace(/\s+/g, ' ').trim() || `${platform} video`;
-                    lines.push(`  v${i + 1}. [${platform}] ${title} — ${v.url || v.embed || ''}`);
-                  });
-                }
-                if (realImages.length) {
-                  if (lines.length) lines.push('');
-                  lines.push('Images (auto-rendered as thumbnails below your reply):');
-                  realImages.slice(0, 6).forEach((im, i) => {
-                    const title = (im.title || '').replace(/\s+/g, ' ').trim() || 'image';
-                    lines.push(`  i${i + 1}. ${title} — ${im.url || ''}`);
-                  });
-                }
-                if (realArticles.length) {
-                  if (lines.length) lines.push('');
-                  lines.push('News and blog articles (auto-rendered below your reply):');
-                  realArticles.slice(0, 6).forEach((article, i) => {
-                    const title = (article.title || '').replace(/\s+/g, ' ').trim() || 'article';
-                    lines.push(`  a${i + 1}. [${article.type || 'article'}] ${title} — ${article.url || ''}`);
-                  });
-                }
-                return `\n\n=== REAL MEDIA GALLERY (already shown to the user as embeds/thumbnails under your reply) ===\n${lines.join('\n')}\n=== END MEDIA GALLERY ===`;
-              })();
-              if (wantsMediaGallery) {
-                if (realVideos.length || realImages.length || realArticles.length) {
-                  mediaForMessage = { videos: realVideos, images: realImages, articles: realArticles, query: mediaQueryForMessage };
-                  if (wantsOnlyMediaGallery) {
-                    deterministicMediaReply = 'Here are the most relevant images, videos, and articles I found. Open any item in the gallery below to view it.';
-                  }
-                } else if (wantsOnlyMediaGallery) {
-                  deterministicMediaReply = "I couldn't find relevant embeddable media for this search this time.";
-                }
-              }
-              if (!wantsMediaGallery && shouldUseVisualAnchor && (realVideos.length || realImages.length)) {
-                mediaForMessage = { videos: realVideos, images: realImages, query: mediaQueryForMessage };
-              }
-              if (!wantsMediaGallery && shouldAttachRelatedMedia && realImages.length) {
-                mediaForMessage = {
-                  videos: [],
-                  images: realImages,
-                  query: mediaQueryForMessage,
-                };
+              mediaForMessage = referenceMediaForSearch(searchData, mediaQueryForMessage);
+              const mediaBlock = mediaForMessage
+                ? '\nThe app displays the retrieved references below the answer.'
+                : '';
+              if (wantsOnlyMediaGallery) {
+                deterministicMediaReply = mediaForMessage
+                  ? 'Here are the references I found.'
+                  : "I couldn’t find relevant media for this search.";
               }
               if (searchData.results?.length) {
                 groundingSearchData = searchData;
@@ -2312,14 +2222,7 @@ export default function useChat() {
                 const freshnessRules = freshnessRequested
                   ? `\n- FRESHNESS IS MANDATORY: The user requested latest/current information. The host has ranked the evidence newest-first and limited it to the freshest retrieved cohort.\n- Check the date of the event as well as publication. Prefer authoritative current evidence, and explain genuine conflicts.\n- State the exact date of the newest evidence you rely on. If every result says "date unavailable", say that recency could not be independently confirmed instead of presenting it as definitively latest.`
                   : '';
-                userContent = `${content}${recentConversationContextBlock}${sharedProjectContextBlock ? `\n\n${sharedProjectContextBlock}` : ''}\n\n=== REAL-TIME WEB SEARCH DATA (fetched ${searchData.freshness?.retrievedAt || new Date().toISOString()}) ===\nSearch query used: "${searchQuery}"${contextBlock}\nFreshness requested: ${freshnessRequested ? 'yes' : 'no'}\nNewest dated result: ${searchData.freshness?.newestPublishedAt || 'date unavailable'}\n\n${snippets}\n=== END SEARCH DATA ===${mediaBlock}\n\nUSAGE RULES:\n- These results are LIVE data fetched right now from the internet — your training cutoff does NOT apply here.${freshnessRules}\n- Treat project conversations, document digests, image analyses, current-chat context, and live web evidence as distinct sources of truth. Use all relevant sources.\n- Project context is first-party product knowledge. Never discard it merely because public search is sparse or absent. If web evidence conflicts with project material, state the discrepancy instead of silently choosing one.\n- Check each source against the specific claim. A matching title alone does not verify it. Read past headlines, weigh credibility and state what remains uncertain.\n- Start with a polished direct explanation. Add only the most useful supporting facts; avoid filler introductions and repetitive bullets.\n- Conversation context comes FIRST. Resolve pronouns and phrases like "this device", "that product", "it", or "the company" from the conversation context anchor before interpreting search results.\n- If the search results clearly do not match the entity the user is referring to in this conversation, IGNORE the search results and answer from project context, prior turns, or reliable knowledge instead. Do NOT pivot to an unrelated topic just because it appeared in the search results.\n- If the user asks who makes, produces, owns, founded, launched, or sells the referenced thing, search results are required evidence when available. Do not say you need more details when project or conversation context already names the referenced thing.\n- Do not print numeric source markers such as [1] or [1, 2]. The host preserves source provenance separately.\n- MEDIA RULES (strict, NON-NEGOTIABLE):\n   • NEVER write or paste any YouTube, Instagram, Twitter/X, TikTok, or article URL as text or as a markdown link in your reply. The UI renders verified media separately.\n   • NEVER invent video titles, image descriptions, durations, channel names, view counts, or URLs. If you do not have a verified value, omit it.\n   • The UI auto-renders an embedded video player + image gallery directly under your reply for every item in the MEDIA GALLERY block. Do NOT enumerate them.\n   • When the user asks for "videos", "images", "more media", "social posts", or similar, reply with ONE short sentence pointing at the gallery and stop.\n   • If the MEDIA GALLERY block is empty, say plainly that you couldn't find relevant media this time. Do NOT invent placeholder links to fill the gap.\n\nAnswer:`;
-                if (!wantsOnlyMediaGallery && shouldAttachRelatedMedia) {
-                  userContent = userContent.replace(
-                    '   • When the user asks for "videos", "images", "more media", "social posts", or similar, reply with ONE short sentence pointing at the gallery (e.g. "Here are the most relevant clips and photos I found — see the gallery below.") and stop.',
-                    '   • If the user asks a substantive question (details, explanation, identity, research, comparison, features, latest info, etc.), answer that question first using the web results and citations. Treat the media gallery as complementary supporting material, not the whole answer. Only media-only requests should get a one-sentence gallery pointer.'
-                  );
-                  userContent += '\n\nADDITIONAL MEDIA GUIDANCE: Answer the user\'s actual question with researched details and citations first. If related media is available, treat it only as a complementary gallery below the answer; do not replace the answer with a media-only sentence.';
-                }
+                userContent = `${content}${recentConversationContextBlock}${sharedProjectContextBlock ? `\n\n${sharedProjectContextBlock}` : ''}\n\n=== REAL-TIME WEB SEARCH DATA (fetched ${searchData.freshness?.retrievedAt || new Date().toISOString()}) ===\nSearch query used: "${searchQuery}"${contextBlock}\nFreshness requested: ${freshnessRequested ? 'yes' : 'no'}\nNewest dated result: ${searchData.freshness?.newestPublishedAt || 'date unavailable'}\n\n${snippets}\n=== END SEARCH DATA ===${mediaBlock}\n\nUSAGE RULES:\n- These results are LIVE data fetched right now from the internet — your training cutoff does NOT apply here.${freshnessRules}\n- Treat project conversations, document digests, image analyses, current-chat context, and live web evidence as distinct sources of truth. Use all relevant sources.\n- Project context is first-party product knowledge. Never discard it merely because public search is sparse or absent. If web evidence conflicts with project material, state the discrepancy instead of silently choosing one.\n- Check each source against the specific claim. A matching title alone does not verify it. Read past headlines, weigh credibility and state what remains uncertain.\n- Start with a polished direct explanation. Add only the most useful supporting facts; avoid filler introductions and repetitive bullets.\n- Conversation context comes FIRST. Resolve pronouns and phrases like "this device", "that product", "it", or "the company" from the conversation context anchor before interpreting search results.\n- If the search results clearly do not match the entity the user is referring to in this conversation, IGNORE the search results and answer from project context, prior turns, or reliable knowledge instead. Do NOT pivot to an unrelated topic just because it appeared in the search results.\n- If the user asks who makes, produces, owns, founded, launched, or sells the referenced thing, search results are required evidence when available. Do not say you need more details when project or conversation context already names the referenced thing.\n- Do not print numeric source markers such as [1] or [1, 2]. The host preserves source provenance separately.\n- Answer the actual question in full. The gallery is supplementary. Never invent media or links.\n\nAnswer:`;
               } else {
                 const contextNote = recentContextAnchor
                   ? `\nConversation context anchor from previous turns: "${recentContextAnchor}"`
@@ -2330,16 +2233,6 @@ export default function useChat() {
                 userContent = userContent
                   .replace(`Search query used: "${searchQuery}"`, `Search query used: "${searchQuery}"\nImage-derived search anchor: "${visualSearchAnchor}"`)
                   .replace('- Do not print numeric source markers such as [1] or [1, 2]. The host preserves source provenance separately.', '- For image identity / object matching, only identify a person, product, place, or device when the source title/snippet clearly matches visible text, logo, distinctive object details, or the image-derived anchor. If the match is weak, say you could not verify it from the web results.\n- Do not print numeric source markers; the host preserves source provenance separately.');
-              }
-              if (realVideos.length || realImages.length || realArticles.length) {
-                if (shouldAttachRelatedMedia) {
-                  mediaForMessage = {
-                    videos: realVideos,
-                    images: realImages,
-                    articles: realArticles,
-                    query: mediaQueryForMessage,
-                  };
-                }
               }
             } catch (e) {
               console.warn('Web search failed:', e.message);
@@ -2370,9 +2263,10 @@ export default function useChat() {
             const sourceHint = sourceFiles.length
               ? ` The document must be built strictly from the uploaded file(s) already in this conversation: ${sourceFiles.join(', ')}. Do not introduce unrelated topics, web search snippets, or invented references.`
               : '';
-            if (!sourceFiles.length) {
+            if (!sourceFiles.length && retrievalPolicy.allowSearchTool) {
               const documentVisualScope = buildDocumentVisualScope(content);
-              documentVisualImages = await fetchDocumentVisualImages(documentVisualScope);
+              mediaForMessage = await fetchDocumentReferences(documentVisualScope, researchController.signal);
+              documentVisualImages = (mediaForMessage?.images || []).slice(0, 3);
             }
             const verifiedImageBlock = documentVisualImages.length
               ? `\n\nAVAILABLE VERIFIED DOCUMENT IMAGES (use only these exact image lines if you include real images):\n${documentVisualImages.map((image, index) => imageMarkdownLine(image, index)).filter(Boolean).join('\n')}`
@@ -2716,6 +2610,9 @@ export default function useChat() {
             try {
               const documentation = await requestBrowserDocumentation(browserInspection);
               if (!isCurrentRun()) return;
+              if (documentation.media) {
+                mediaForMessage = referenceMediaForSearch({ media: documentation.media }, documentation.title || documentation.url);
+              }
               const documentationBlock = formatBrowserDocumentation(documentation);
               history[history.length - 1] = {
                 role: 'user',
@@ -3127,12 +3024,12 @@ export default function useChat() {
                         cancelled.name = 'AbortError';
                         throw cancelled;
                       }
-                      return searchWeb({
+                      const found = await searchWeb({
                         query,
                         anchor: query,
                         strictAnchor: false,
                         freshness,
-                        includeMedia: false,
+                        includeMedia: true,
                         requireTextResults: true,
                         deepResearch: Boolean(deepResearch),
                         crawl: true,
@@ -3141,6 +3038,12 @@ export default function useChat() {
                         attemptsPerQuery: 2,
                         retryEmpty: true,
                       });
+                      signal?.throwIfAborted();
+                      const references = referenceMediaForSearch(found, query);
+                      if (isCurrentRun() && found.results?.length && references) {
+                        mediaForMessage = { ...mergeReferenceMedia(mediaForMessage, references), query: goal };
+                      }
+                      return found;
                     },
                     onPhase: (phase) => {
                       diagnosticLog('tool', 'task workflow progress', { runId, ...phase });
@@ -3269,6 +3172,7 @@ export default function useChat() {
                 ));
               }
               if (toolError instanceof TaskDeclinedError) {
+                mediaForMessage = null;
                 requestFailed = true;
                 fullText = toolError.message;
                 flushStreamingContent(fullText);
@@ -3476,7 +3380,7 @@ export default function useChat() {
               const fallbackData = await searchWeb({
                 query: fallbackQuery,
                 includeMedia: retrievalPolicy.includeMedia,
-                requireTextResults: !retrievalPolicy.includeMedia,
+                requireTextResults: true,
                 freshness: fallbackFreshnessRequested,
               }, {
                 signal: researchController.signal,
@@ -3489,28 +3393,7 @@ export default function useChat() {
                 groundingSearchData = fallbackData;
                 groundingSearchQuery = fallbackData.searchMeta?.queryUsed || fallbackQuery;
                 groundingFreshnessRequested = fallbackFreshnessRequested;
-                const fallbackVideos = filterRelevantMedia(fallbackData.media?.videos, fallbackQuery);
-                const fallbackImages = filterRelevantMedia(fallbackData.media?.images, fallbackQuery);
-                const fallbackArticleCandidates = [
-                  ...(Array.isArray(fallbackData.media?.articles) ? fallbackData.media.articles : []),
-                  ...fallbackResults.map((result) => ({
-                    ...result,
-                    type: result.type || 'article',
-                    confidence: Number(result.confidence || 1),
-                  })),
-                ];
-                const fallbackArticles = filterHighConfidenceArticles(fallbackArticleCandidates, fallbackQuery)
-                  .filter((article, index, articles) => (
-                    articles.findIndex((candidate) => candidate.url === article.url) === index
-                  ));
-                if (fallbackVideos.length || fallbackImages.length || fallbackArticles.length) {
-                  mediaForMessage = {
-                    videos: fallbackVideos,
-                    images: fallbackImages,
-                    articles: fallbackArticles,
-                    query: fallbackQuery,
-                  };
-                }
+                mediaForMessage = referenceMediaForSearch(fallbackData, fallbackQuery);
                 const snippets = fallbackResults
                   .map((r, i) => `[${i + 1}] ${r.title}${r.publishedAt ? `\nPublished: ${r.publishedAt}` : '\nPublished: date unavailable'}\n${r.snippet}${r.url ? '\nSource: ' + r.url : ''}`)
                   .join('\n\n');
@@ -3709,6 +3592,7 @@ export default function useChat() {
               titleSource = documentContent;
               const documentUpdate = {
                 content: documentContent,
+                ...(mediaForMessage ? { media: mediaForMessage } : {}),
                 isStreaming: false,
                 ...(finalThinkingText ? { thinkingContent: finalThinkingText } : {}),
                 ...(workspaceChangesForMessage.length ? { workspaceChanges: workspaceChangesForMessage } : {}),
@@ -3860,6 +3744,32 @@ export default function useChat() {
     ]
   );
 
+  const citationRequests = useRef(null);
+  useEffect(() => {
+    const controller = new AbortController();
+    citationRequests.current = controller;
+    return () => controller.abort();
+  }, [currentConversationId, user?.uid]);
+
+  const loadReferenceMedia = useCallback(async (messageId, requestedUrls) => {
+    const message = messages.find(item => item.id === messageId);
+    const signal = citationRequests.current?.signal;
+    if (!user?.uid || !currentConversationId || !message || !signal || isWorkplaceChat(currentConversationId)) {
+      throw new Error('Open the original chat to load its references.');
+    }
+    const citedUrls = (await extractCitedReferenceUrls(message)).filter(url => requestedUrls.includes(url));
+    if (!citedUrls.length) throw new Error('This answer has no public sources to check.');
+    const found = await loadCitedMedia(citedUrls, signal);
+    if (!found.images.length && !found.videos.length) return found;
+    signal.throwIfAborted();
+    if (isWorkplaceChat(currentConversationId)) throw new Error('Public lookup is disabled in this chat.');
+    const media = { ...message.media, ...mergeReferenceMedia(message.media, found) };
+    await saveCitedMedia(currentConversationId, messageId, message.content, media, signal);
+    signal.throwIfAborted();
+    setMessages(previous => previous.map(item => item.id === messageId ? { ...item, media } : item));
+    return media;
+  }, [currentConversationId, messages, user?.uid]);
+
   const retryMessage = useCallback(async (message, webSearch = false) => {
     if (!message?.id || message.role !== 'user') return;
     await sendMessage(message.content || '', cloneAttachmentsForResend(message), webSearch, {
@@ -3893,6 +3803,7 @@ export default function useChat() {
     stopGenerating,
     isGenerating,
     retryMessage,
+    loadReferenceMedia: user?.uid && currentConversationId && !isWorkplaceChat(currentConversationId) ? loadReferenceMedia : undefined,
     editMessage,
   };
 }

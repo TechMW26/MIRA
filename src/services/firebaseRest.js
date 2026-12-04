@@ -27,12 +27,14 @@ export async function fetchFirebaseSnapshot(databaseUrl, path, options = {}) {
   const fetchImpl = options.fetchImpl || fetch;
   const response = await fetchImpl(buildFirebaseRestUrl(databaseUrl, path), {
     method: 'GET',
-    headers: { Accept: 'application/json' },
+    headers: { Accept: 'application/json', ...(options.withEtag ? { 'X-Firebase-ETag': 'true' } : {}) },
     credentials: 'omit',
     signal: options.signal || AbortSignal.timeout(8_000),
   });
   if (!response.ok) throw new Error(`Firebase recovery returned HTTP ${response.status}.`);
-  return snapshotFromValue(await response.json());
+  const snapshot = snapshotFromValue(await response.json());
+  if (options.withEtag) snapshot.etag = response.headers.get('ETag');
+  return snapshot;
 }
 
 export async function writeFirebaseValue(databaseUrl, path, value, options = {}) {
@@ -42,6 +44,7 @@ export async function writeFirebaseValue(databaseUrl, path, value, options = {})
     method,
     headers: {
       Accept: 'application/json',
+      ...(options.ifMatch ? { 'if-match': options.ifMatch } : {}),
       ...(method === 'DELETE' ? {} : { 'Content-Type': 'application/json' }),
     },
     ...(method === 'DELETE' ? {} : { body: JSON.stringify(value) }),

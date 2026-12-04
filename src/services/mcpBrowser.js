@@ -1,3 +1,5 @@
+import { extractPublisherMedia, publicMediaUrl } from './publisherMedia.js';
+import { mergeReferenceMedia } from './webSearch.js';
 import { diagnosticLog, diagnosticWarn } from './diagnostics.js';
 
 const RESPONSE_EVENT = 'mira:mcp-browser-response';
@@ -10,17 +12,25 @@ function createRequestId() {
 
 function normalizeDocumentation(payload = {}, request = {}) {
   const page = payload.documentation || payload.page || payload;
+  const url = String(page.url || request.url || '');
+  const title = String(page.title || '');
+  const sourceCode = String(page.sourceCode || page.source || page.html || '');
+  const accessStatus = String(page.accessStatus || page.statusText || 'ok');
+  const publicUrl = publicMediaUrl(url);
+  const media = accessStatus.toLowerCase() === 'ok' && publicUrl
+    ? mergeReferenceMedia(page.media, extractPublisherMedia(sourceCode, { url: publicUrl, title }), { articles: [{ url: publicUrl, title: title || publicUrl }] })
+    : null;
   return {
-    url: String(page.url || request.url || ''),
-    title: String(page.title || ''),
+    url, media,
+    title,
     summary: String(page.summary || page.description || ''),
     structure: page.structure || page.outline || page.dom || '',
-    sourceCode: String(page.sourceCode || page.source || page.html || ''),
+    sourceCode,
     links: Array.isArray(page.links) ? page.links.slice(0, 200) : [],
     metadata: page.metadata && typeof page.metadata === 'object' ? page.metadata : {},
     accessibility: page.accessibility || page.accessibilityTree || '',
     capturedAt: page.capturedAt || new Date().toISOString(),
-    accessStatus: String(page.accessStatus || page.statusText || 'ok'),
+    accessStatus,
     provider: String(page.provider || ''),
   };
 }
@@ -98,7 +108,7 @@ async function requestThroughServerGateway(request) {
     const crawlResponse = await fetch('/api/crawl', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ url: request.url }),
+      body: JSON.stringify({ url: request.url, includeMedia: true }),
     });
     const crawlPayload = await crawlResponse.json().catch(() => ({}));
     const page = crawlPayload?.pages?.[0];

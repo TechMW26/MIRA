@@ -6,6 +6,9 @@ import {
   buildSearchRetryQueries,
   cleanSearchEvidenceText,
   isSearchResultRelevant,
+  loadCitedMedia,
+  mergeReferenceMedia,
+  referenceMediaForSearch,
   searchWeb,
 } from './webSearch.js';
 
@@ -269,4 +272,58 @@ test('page restrictions cannot replace the indexed evidence with a login form', 
 
 test('non-Latin questions reject unrelated results even when no Latin subject tokens exist', () => {
   assert.equal(isSearchResultRelevant({results:[{ title:'Car rentals', snippet:'Daily rental rates',url:'https://example.org/car'}]}, 'सौर ऊर्जा'), false);
+});
+
+test('a definition carries publisher photos and the official video across a publisher retry and crawl', async t => {
+  const topic = 'BrightForge';
+  const home = 'https://brightforge.in/';
+  const source = home + 'technology';
+  const post = 'https://news.example/brightforge';
+  const image = { url: 'https://cdn.example/pod.webp', title: 'Product', source: home };
+  const video = { url: 'https://www.youtube.com/watch?v=7abDEFghiJ0', videoId: '7abDEFghiJ0', source: home };
+  const diagram = { url: home + 'diagram.jpg', source };
+  const wrong = { url: 'https://other.example/lookalike.png', source: post };
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    const body = JSON.parse(options.body);
+    assert.equal(body.includeMedia, true);
+    if (url === '/api/crawl') {
+      assert.deepEqual(body.urls, [source]);
+      return Response.json({ pages: [{ url: source, accessStatus: 'ok', content: 'BrightForge makes kilns.', media: { images: [image, diagram], videos: [video] } }] });
+    }
+    return body.query.includes('official website')
+      ? Response.json({ results: [{ url: source, title: topic, snippet: 'BrightForge manufactures electric kilns for artists.' }], media: { images: [image], videos: [video] } })
+      : Response.json({ results: [{ url: post, title: topic, snippet: 'BrightForge launched a new project for independent artists.' }], media: { images: [wrong] } });
+  });
+  const result = await searchWeb({ query: topic, definitionSubject: topic, includeMedia: true });
+  const refs = referenceMediaForSearch(result, topic);
+  assert.deepEqual(refs.images, [image, diagram]);
+  assert.deepEqual(refs.videos, [video]);
+  assert.deepEqual(refs.articles.map(item => item.url), [source]);
+});
+
+test('research combines media from independent steps without borrowing another turn’s references', () => {
+  const a = { url: 'https://lab.example/a.jpg' };
+  const b = { url: 'https://lab.example/b.jpg' };
+  const v = { url: 'https://lab.example/demo.mp4' };
+  assert.deepEqual(mergeReferenceMedia(null, { images: [a] }, { images: [b, a], videos: [v] }), {
+    images: [a, b], videos: [v], articles: [],
+  });
+  assert.equal(referenceMediaForSearch({ results: [] }, 'unrelated'), null);
+});
+
+test('older answers load just their cited pages in batches and can recover from a failed source', async t => {
+  const urls = Array.from({ length: 7 }, (_, i) => 'https://press.example/' + i);
+  const requests = [];
+  const image = { url: 'https://press.example/photo.webp', source: urls[6] };
+  t.mock.method(globalThis, 'fetch', async (endpoint, options) => {
+    assert.equal(endpoint, '/api/crawl');
+    const body = JSON.parse(options.body);
+    assert.deepEqual(Object.keys(body).sort(), ['anchor', 'includeMedia', 'urls']);
+    requests.push(body.urls);
+    return requests.length === 1 ? new Response(null, { status: 503 }) : Response.json({
+      pages: [{ url: urls[6], accessStatus: 'ok', media: { images: [image] } }],
+    });
+  });
+  assert.deepEqual((await loadCitedMedia(urls)).images, [image]);
+  assert.deepEqual(requests, [urls.slice(0, 5), urls.slice(5)]);
 });
