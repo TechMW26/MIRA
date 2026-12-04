@@ -303,7 +303,7 @@ function mergeDeepResults(payloads = [], query = '', definitionSubject = '') {
     : rankSearchResults(results, query, 16);
 }
 
-async function crawlDeepResults(results = [], signal) {
+async function crawlSearchResults(results = [], signal) {
   const urls = results
     .map((result) => result?.url)
     .filter((url) => /^https?:\/\//i.test(url || ''))
@@ -344,7 +344,7 @@ async function searchWebDeep(payload = {}, options = {}) {
     throw failure?.reason || new Error('Deep web research failed.');
   }
   const results = mergeDeepResults(payloads, payload.query, payload.definitionSubject);
-  const pages = payload.crawl === false ? [] : await crawlDeepResults(results, options.signal);
+  const pages = payload.crawl === false ? [] : await crawlSearchResults(results, options.signal);
   const pagesByUrl = new Map(pages.map((page) => [String(page.url || '').replace(/\/+$/, ''), page]));
   const enrichedResults = results.map((result) => {
     const page = pagesByUrl.get(String(result.url || '').replace(/\/+$/, ''));
@@ -380,5 +380,28 @@ async function searchWebDeep(payload = {}, options = {}) {
 
 export async function searchWeb(payload = {}, options = {}) {
   if (payload?.deepResearch) return searchWebDeep(payload, options);
-  return searchWebOnce(payload, options);
+  const data = await searchWebOnce(payload, options);
+  const first = data.results?.[0];
+  if (!payload.definitionSubject || !first || payload.crawl === false) return data;
+
+  // A homepage snippet may describe what a company builds without identifying
+  // the named product. Read the selected source before synthesizing a definition.
+  const timeout = AbortSignal.timeout(8_000);
+  const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
+  let pages;
+  try {
+    pages = await crawlSearchResults([first], signal);
+  } catch (error) {
+    options.signal?.throwIfAborted();
+    if (!timeout.aborted) throw error;
+    return data;
+  }
+  const page = pages.find(row => row?.accessStatus === 'ok'
+    && String(row.url).replace(/\/$/, '') === first.url.replace(/\/$/, ''));
+  const pageText = cleanSearchEvidenceText(page?.content || '', 12_000);
+  if (!pageText) return data;
+  return { ...data, results: [
+    { ...first, snippet: first.snippet + '\n' + pageText, crawled: true },
+    ...data.results.slice(1),
+  ] };
 }

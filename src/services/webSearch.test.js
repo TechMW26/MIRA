@@ -53,8 +53,12 @@ test('a public definition retries near-matches using the original name and retai
   const official = { url:'https://sparkcloud.example', title:'Welcome', snippet:'A toolkit for deploying applications in the cloud.' };
   const nearby = { url:'https://other.example/tips', title:'A spark in a cloud', snippet:'Lightning and thunder in a rain cloud.' };
   try {
-    globalThis.fetch = async (_url, opts) => {
+    globalThis.fetch = async (url, opts) => {
       const body = JSON.parse(opts.body);
+      if (url === '/api/crawl') {
+        assert.deepEqual(body.urls, [official.url]);
+        return Response.json({pages:[{url:official.url, accessStatus:'ok', content:'SparkCloud is a tool for packaging a project for deployment.'}]});
+      }
       requests.push(body);
       return Response.json({results: requests.length === 1 ? [nearby] : [nearby, official]});
     };
@@ -62,6 +66,8 @@ test('a public definition retries near-matches using the original name and retai
     assert.deepEqual(requests.map(r => r.query), ['sparkcloud', '"sparkcloud"']);
     assert.ok(requests.every(r => r.definitionSubject === 'sparkcloud' && r.relevanceQuery === 'sparkcloud'));
     assert.deepEqual(result.results.map(r => r.url), [official.url]);
+    assert.equal(result.results[0].crawled, true);
+    assert.match(result.results[0].snippet, /packaging a project/);
     assert.equal(result.searchMeta.recovered, true);
   } finally { globalThis.fetch = previousFetch; }
 });
