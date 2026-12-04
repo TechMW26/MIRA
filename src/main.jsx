@@ -19,6 +19,9 @@ async function registerApplicationWorker() {
   await removeLegacyFirebaseMessagingWorkers().catch(() => {});
   registerSW({
     immediate: true,
+    // New workers take control for the next navigation. Reloading a live page
+    // here would discard unsent text and interrupt an in-flight answer.
+    onNeedReload() {},
     onRegisteredSW(_serviceWorkerUrl, registration) {
       if (!registration) return;
       const checkForUpdate = () => registration.update().catch(() => {});

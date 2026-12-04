@@ -1,5 +1,7 @@
 import { requestDeepSeekChat, requestManagedChat, prepareDeepSeekTools } from './code-assist.js';
 import { guardRequest } from './_requestSecurity.js';
+import { readMiraProviderError } from './_miraProviderError.js';
+import { requestScriptNinja, resolveScriptNinjaModel, scriptNinjaConfigured } from './_scriptNinja.js';
 import {
   composeMiraSystemPrompt,
   MIRA_IDENTITY_PRIMER,
@@ -72,9 +74,10 @@ const MIRA_PRIMARY_TIMEOUT_MS = 40 * 1000;
 const MIRA_FIRST_CHUNK_TIMEOUT_MS = 20 * 1000;
 const MIRA_STREAM_IDLE_MS = 45_000;
 const MIRA_STREAM_TOTAL_MS = 240_000;
-let miraUnavailableUntil = 0;
+const miraCircuits = new Map();
 
 export function isMiraFallbackEligible(error) {
+  if (error?.retryable === false) return false;
   const status = Number(error?.status || 0);
   const code = String(error?.code || '');
   if (error?.name === 'TimeoutError') return true;
@@ -141,17 +144,6 @@ async function requestMiraPrimary(body, signal) {
     }
   }
   throw lastError;
-}
-
-function miraConfigurationError(error = null) {
-  const authenticationFailed = [401, 403].includes(Number(error?.status || 0));
-  return jsonResponse({
-    error: authenticationFailed
-      ? 'The MIRA API credential is missing or invalid.'
-      : 'The MIRA API is not fully configured.',
-    code: authenticationFailed ? 'mira_primary_authentication_failed' : 'mira_primary_not_configured',
-    retryable: false,
-  }, 503);
 }
 
 function prefersDeepSeekDesktopCoding() {
@@ -341,20 +333,14 @@ export async function miraChatResponse(body, signal, { recovery = '' } = {}) {
     signal?.removeEventListener?.('abort', abortAttempt);
   }
 
-  if (!upstream.ok) {
-    const detail = await upstream.text().catch(() => '');
-    const error = new Error(detail || `MIRA chat request failed (${upstream.status}).`);
-    error.status = upstream.status;
-    error.code = 'mira_upstream_error';
-    throw error;
-  }
+  if (!upstream.ok) throw await readMiraProviderError(upstream);
 
   // Fail over immediately when the ngrok gateway buffers an HTML error page or
   // a JSON error into a 200 response instead of an upstream error status.
   const contentType = String(upstream.headers.get('content-type') || '').toLowerCase();
   if (contentType && !contentType.includes('text/event-stream')) {
-    const detail = await upstream.text().catch(() => '');
-    const error = new Error(detail.slice(0, 300) || `MIRA chat returned an unexpected ${contentType || 'response'}.`);
+    await upstream.body?.cancel().catch(() => {});
+    const error = new Error('The MIRA provider returned an unexpected response format.');
     error.status = upstream.status;
     error.code = 'mira_invalid_response';
     throw error;
@@ -463,7 +449,6 @@ export async function POST(req) {
   let requestController = null;
   let removeClientAbortListener = () => {};
   let managedFallbackAttempted = false;
-  let webDeepSeekFallbackAttempted = false;
   try {
     const contentLength = Number(req.headers?.get?.('content-length') || 0);
     if (contentLength > MAX_BODY_BYTES) return jsonResponse({ error: 'Request body is too large.' }, 413);
@@ -523,13 +508,11 @@ export async function POST(req) {
     const tryWebDeepSeekFallback = async (reason = 'unavailable') => {
       if (
         desktopCodingRequest
-        || webDeepSeekFallbackAttempted
         || !String(process.env.DEEPSEEK_API_KEY || '').trim()
         || Date.now() < webDeepSeekUnavailableUntil
         || controller.signal.aborted
         || req.signal?.aborted
       ) return null;
-      webDeepSeekFallbackAttempted = true;
       try {
         const fallbackSignal = typeof AbortSignal.any === 'function'
           ? AbortSignal.any([controller.signal, AbortSignal.timeout(16_000)])
@@ -581,30 +564,48 @@ export async function POST(req) {
     // fallback after MIRA has been attempted and failed with a retryable
     // transport, timeout, rate-limit, or upstream-service error.
     if (!scriptNinjaConfigured() && (!MIRA_CHAT_API_URL || !MIRA_CHAT_API_KEY)) {
-      return finishEarlyResponse(miraConfigurationError());
+      return finishEarlyResponse(jsonResponse({
+        error: 'The MIRA API is not fully configured.', code: 'mira_primary_not_configured', retryable: false,
+      }, 503));
     }
 
-    if ((scriptNinjaConfigured() || MIRA_CHAT_API_URL) && Date.now() >= miraUnavailableUntil) {
+    // Fast and Pro can be rate-limited independently by the primary provider.
+    const modelKey = scriptNinjaConfigured() ? resolveScriptNinjaModel(body.model) : 'legacy-mira';
+    let circuit = miraCircuits.get(modelKey);
+    const circuitOpen = circuit && Date.now() < circuit.until;
+    if (!circuitOpen) {
       try {
         const response = await requestMiraPrimary(body, controller.signal);
-        miraUnavailableUntil = 0;
+        miraCircuits.delete(modelKey);
         return finishEarlyResponse(response);
       } catch (error) {
         if (controller.signal.aborted || req.signal?.aborted) throw error;
         if (!isMiraFallbackEligible(error)) {
-          if (error.code === 'mira_context_length') return finishEarlyResponse(jsonResponse({error: error.message, code: error.code}, 413));
-          if (error.code === 'mira_invalid_tool_call') return finishEarlyResponse(jsonResponse({ error: error.message, code: error.code }, 422));
-          return finishEarlyResponse(miraConfigurationError(error));
+          // A configured provider rejecting one request is distinct from a missing key.
+          const publicError = error.publicProviderError || ['mira_context_length', 'mira_invalid_tool_call'].includes(error.code);
+          const code = publicError ? error.code : 'mira_provider_request_rejected';
+          const isRequestError = ['mira_provider_request_rejected', 'mira_invalid_tool_call', 'mira_request_declined'].includes(code);
+          const status = code === 'mira_context_length' ? 413 : isRequestError ? 422 : 503;
+          return finishEarlyResponse(jsonResponse({
+            error: publicError ? error.message : 'The AI provider could not accept this request.', code, retryable: false,
+          }, status));
         }
-        miraUnavailableUntil = Date.now() + MIRA_FAILURE_COOLDOWN_MS;
-        const fallback = await tryWebDeepSeekFallback('mira-retryable-outage');
-        if (fallback) return finishEarlyResponse(fallback);
+        circuit = { until: Date.now() + MIRA_FAILURE_COOLDOWN_MS, rateLimited: error.code === 'mira_provider_rate_limited' };
+        miraCircuits.set(modelKey, circuit);
       }
     }
 
-    const fallback = await tryWebDeepSeekFallback('mira-circuit-open');
+    const fallback = await tryWebDeepSeekFallback(circuitOpen ? 'mira-circuit-open' : 'mira-retryable-outage');
     if (fallback) return finishEarlyResponse(fallback);
 
+    if (circuit?.rateLimited) {
+      const response = jsonResponse({
+        error: 'The selected MIRA model is receiving too many requests. Please try again shortly.',
+        code: 'mira_provider_rate_limited', retryable: true,
+      }, 429);
+      response.headers.set('Retry-After', String(Math.max(1, Math.ceil((circuit.until - Date.now()) / 1000))));
+      return finishEarlyResponse(response);
+    }
     return finishEarlyResponse(jsonResponse({
       error: 'The chat service is temporarily unavailable. Please try again shortly.',
       code: 'chat_service_unavailable',
@@ -620,4 +621,3 @@ export async function POST(req) {
     return jsonResponse({ error: aborted ? 'Generation stopped.' : (error?.message || 'Chat request failed.') }, aborted ? 499 : 500);
   }
 }
-import { requestScriptNinja, scriptNinjaConfigured } from './_scriptNinja.js';

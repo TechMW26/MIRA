@@ -87,7 +87,7 @@ test('primary chat allocates a full response budget and preserves the real conve
   try {
     await mocked(async (_url, options) => {
       const body = JSON.parse(options.body);
-      assert.equal(Object.hasOwn(body, 'max_tokens'), false);
+      assert.equal(body.max_tokens, 8192);
       assert.deepEqual(body.messages.filter(message => message.role !== 'system'), [
         {role:'user',content:'Our project is a weekend workshop.'},
         {role:'assistant',content:'It will teach pottery.'},
@@ -181,7 +181,7 @@ test('a structured provider refusal also stops when the choice uses a normal fin
   });
 });
 
-test('keeps selected conversation turns until the provider actually rejects the context size', async () => {
+test('packs long history before dispatch and still recovers from a smaller upstream context window', async () => {
   const sent = [];
   const turns = Array.from({length: 44}, (_, i) => ({role: i % 2 ? 'assistant' : 'user', content: 'Turn ' + i}));
   turns.push({role:'user',content:'What did I ask you to revise?'});
@@ -194,7 +194,9 @@ test('keeps selected conversation turns until the provider actually rejects the 
     const result = await POST(new Request('http://localhost/api/chat', {method:'POST', body:JSON.stringify({messages:turns})}));
     assert.equal(result.status, 200);
     assert.equal(sent.length, 2);
-    assert.deepEqual(sent[0].filter(m => m.role !== 'system'), turns);
+    assert.ok(sent[0].length <= 30);
+    assert.match(sent[0][1].content, /Earlier conversation/);
+    for (const turn of turns) assert.ok(sent[0].some(m => m.content.includes(turn.content)));
     assert.deepEqual(sent[1].slice(-3), turns.slice(-3));
     assert.ok(sent[1].length < sent[0].length);
     assert.match(sent[1].find(m => m.role === 'system').content, /older conversation turns/);

@@ -76,9 +76,13 @@
   ],
   "rewrites": [
     { "source": "/api/(.*)", "destination": "/api/$1" },
-    { "source": "/project/(.*)/chat/assets/(.*)", "destination": "/asset-recovery-v3.js" },
-    { "source": "/project/assets/(.*)", "destination": "/asset-recovery-v3.js" },
-    { "source": "/chat/assets/(.*)", "destination": "/asset-recovery-v3.js" },
-    { "source": "/(.*)", "destination": "/index.html" }
+    { "source": "/project/:projectId/chat/assets/:entry(index-[a-zA-Z0-9_-]+).js", "destination": "/asset-recovery-v3.js" },
+    { "source": "/project/assets/:entry(index-[a-zA-Z0-9_-]+).js", "destination": "/asset-recovery-v3.js" },
+    { "source": "/chat/assets/:entry(index-[a-zA-Z0-9_-]+).js", "destination": "/asset-recovery-v3.js" },
+    { "source": "/auth", "destination": "/index.html" },
+    { "source": "/voice", "destination": "/index.html" },
+    { "source": "/chat/:chatId", "destination": "/index.html" },
+    { "source": "/project/:projectId", "destination": "/index.html" },
+    { "source": "/project/:projectId/chat/:chatId", "destination": "/index.html" }
   ]
 }

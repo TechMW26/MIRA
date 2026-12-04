@@ -38,10 +38,12 @@ class ChatTimeoutError extends Error {
 }
 
 class ChatHttpError extends Error {
-  constructor(status, message) {
+  constructor(status, message, details = {}) {
     super(message || `API error: ${status}`);
     this.name = 'ChatHttpError';
     this.status = Number(status) || 500;
+    if (typeof details.retryable === 'boolean') this.retryable = details.retryable;
+    if (typeof details.code === 'string') this.code = details.code;
   }
 }
 
@@ -453,21 +455,22 @@ export async function readChatResponse(response, onChunk, signal) {
 }
 
 async function extractApiError(response) {
+  const body = await response.text().catch(() => '');
+  let payload;
   try {
-    const payload = await response.json();
-    const candidate = payload?.error?.message || payload?.error || payload?.detail || payload?.message || '';
-    const text = typeof candidate === 'string' ? candidate : JSON.stringify(candidate || '');
-    return String(text)
-      .replace(/\s+/g, ' ')
-      .trim()
-      .slice(0, 240);
+    payload = JSON.parse(body);
   } catch {
-    const text = await response.text().catch(() => '');
-    return String(text || '')
-      .replace(/\s+/g, ' ')
-      .trim()
-      .slice(0, 240);
+    // A gateway can return plain text or an HTML error page instead of JSON.
   }
+  const detail = payload?.error?.message ?? payload?.error ?? payload?.detail ?? payload?.message;
+  const message = typeof detail === 'string' ? detail : (!payload && !/^\s*</.test(body) ? body : '');
+  const error = new ChatHttpError(response.status, message.replace(/\s+/g, ' ').trim().slice(0, 240), payload || {});
+  const retryAfter = response.headers.get('retry-after');
+  if (retryAfter) {
+    const delay = /^\d+$/.test(retryAfter) ? Number(retryAfter) * 1000 : Date.parse(retryAfter) - Date.now();
+    if (Number.isFinite(delay)) error.retryAfterMs = Math.max(0, delay);
+  }
+  return error;
 }
 
 export function stopChatGeneration() {
@@ -600,8 +603,7 @@ async function requestChatSegment({
           elapsedMs: Date.now() - attemptStartedAt,
         });
         if (!response.ok) {
-          const message = await extractApiError(response);
-          throw new ChatHttpError(response.status, message);
+          throw await extractApiError(response);
         }
         const streamed = await readChatResponse(response, (chunk) => {
           if (String(chunk?.answerFull || '').trim()) receivedAnswer = true;
@@ -637,7 +639,7 @@ async function requestChatSegment({
         await cancelChatAttempt(requestId);
         const [health] = await Promise.all([
           diagnoseChatFailure(normalizedError, attempt),
-          wait(getChatRetryDelayMs(attempt)),
+          wait(getChatRetryDelayMs(attempt, normalizedError.retryAfterMs)),
         ]);
         if (!shouldRetryChatRequestAfterHealth(normalizedError, health)) {
           diagnosticWarn('stream', 'automatic retry skipped while the model server is cold', {
@@ -818,7 +820,7 @@ export async function sendChatMessage(messages, onChunk, images = [], {
       },
     });
   } catch (error) {
-    if (isAbortError(error) || images.length || voice || !desktopCoding) throw error;
+    if (error?.retryable === false || isAbortError(error) || images.length || voice || !desktopCoding) throw error;
     diagnosticWarn('model', 'desktop coding providers failed; trying Pollinations coding fallback', {
       error: error?.message || 'Unknown model failure',
     });

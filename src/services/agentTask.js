@@ -282,7 +282,7 @@ export function buildTaskSearchQueries({ query = '', goal = '', context = '', in
 }
 
 function retryableTaskError(error) {
-  if (error instanceof TaskDeclinedError) return false;
+  if (error?.retryable === false || error instanceof TaskDeclinedError) return false;
   if (['AbortError', 'IncompleteTaskResponseError', 'ClarificationRequiredError', 'InvalidTaskResultError'].includes(error?.name)) return false;
   if ([400, 401, 403, 429].includes(error?.status)) return false;
   const message = String(error?.message || error || '').toLowerCase();
@@ -480,6 +480,7 @@ export async function runAgentTask({
   } catch (error) {
     if (error?.name === 'AbortError' || error instanceof TaskDeclinedError) throw error;
     if (error.clarification) return waitForUser(error.clarification);
+    if (error?.retryable === false) throw error;
     generationUnavailable = retryableTaskError(error);
     usedGenerationRecovery = generationUnavailable;
     plan = fallbackAgentPlan(goal, useResearch);

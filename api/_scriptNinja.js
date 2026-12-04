@@ -1,3 +1,6 @@
+import { readMiraProviderError } from './_miraProviderError.js';
+import { fitScriptNinjaRequest } from './_scriptNinjaContext.js';
+
 export const SCRIPT_NINJA_URL = 'https://scriptninja.pro/api/v1/chat/completions';
 export const scriptNinjaConfigured = () => Boolean(String(process.env.SCRIPT_NINJA_KEY || '').trim());
 
@@ -74,36 +77,21 @@ async function requestCompletion({messages, tools = [], maxTokens, model}, signa
     method: 'POST',
     headers: {Authorization: `Bearer ${key}`, 'Content-Type': 'application/json'},
     signal,
-    body: JSON.stringify({
+    body: JSON.stringify(fitScriptNinjaRequest({
       model: resolveScriptNinjaModel(model),
       messages: hostTools.length ? [
         {role: 'system', content: `Available host tools (schemas only): ${JSON.stringify(hostTools)}. Choose at most one tool per turn. Use native function calling for native tools. For a host tool, return exactly [MIRA_TOOL: {"name":"tool.name","arguments":{...}}] using a listed name and valid arguments. Wait for its result before answering.`},
         ...conversation,
       ] : conversation,
       stream: false,
-      ...(Number.isSafeInteger(limit) && limit > 0 ? { max_tokens: limit } : {}),
+      max_tokens: Number.isSafeInteger(limit) && limit > 0 ? Math.min(limit, 8192) : 8192,
       ...(structured.length ? {
         tools: structured.map(tool => ({ type: 'function', function: { ...tool.function, name: alias(tool.function.name) } })),
         tool_choice: 'auto',
       } : {}),
-    }),
+    })),
   });
-  if (!response.ok) {
-    // Never pass upstream bodies (which may echo credentials or user data) to clients.
-    if (response.status === 400 || response.status === 413) {
-      const problem = await response.json().catch(() => null);
-      if (response.status === 413 || problem?.error?.code === 'context_length_exceeded'
-        || /(?:maximum context length|context (?:window|length) exceeded|input (?:is )?too long)/i.test(problem?.error?.message || '')) {
-        throw Object.assign(new Error('The current material exceeds the model context window. Please narrow the material needed for this answer.'), {status: 413, code: 'mira_context_length'});
-      }
-    } else {
-      await response.body?.cancel().catch(() => {});
-    }
-    const error = new Error(`The AI provider returned HTTP ${response.status}.`);
-    error.status = response.status;
-    error.code = 'mira_upstream_error';
-    throw error;
-  }
+  if (!response.ok) throw await readMiraProviderError(response);
   let payload;
   try { payload = await response.json(); } catch {
     const error = new Error('The AI provider returned invalid JSON.');

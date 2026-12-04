@@ -16,6 +16,84 @@ test('allows fallback only for retryable MIRA outages', () => {
   assert.equal(isMiraFallbackEligible(Object.assign(new Error('bad request'), { status: 400 })), false);
 });
 
+async function providerTestChat(t, fetchImpl) {
+  const previous = { SCRIPT_NINJA_KEY: process.env.SCRIPT_NINJA_KEY, DEEPSEEK_API_KEY: process.env.DEEPSEEK_API_KEY };
+  process.env.SCRIPT_NINJA_KEY = 'test-primary-key';
+  process.env.DEEPSEEK_API_KEY = 'test-fallback-key';
+  t.after(() => {
+    for (const [name, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+  });
+  t.mock.method(globalThis, 'fetch', fetchImpl);
+  const { POST: post } = await import(`./chat.js?primary-errors=${encodeURIComponent(t.name)}`);
+  return (model = 'mira-pro') => post(new Request('http://localhost/api/chat', {
+    method: 'POST', headers: { 'content-type': 'application/json', 'x-real-ip': 'test-primary-errors' },
+    body: JSON.stringify({ model, messages: [{ role: 'user', content: 'Explain the follow-up.' }] }),
+  }));
+}
+
+test('a configured primary returns the specific rejection without retrying, switching provider or echoing details', async t => {
+  const cases = [
+    [400, 'Invalid request body: private upstream details', 'mira_provider_request_rejected', 422],
+    [400, 'Too big: expected array to have <=30 items', 'mira_context_length', 413],
+    [400, 'Too big: expected string to have <=30000 characters', 'mira_context_length', 413],
+    [402, 'Insufficient credits', 'mira_provider_billing', 503],
+    [403, 'Permission denied', 'mira_provider_access_denied', 503],
+    [409, 'Billing reconciliation is required.', 'mira_provider_billing', 503],
+    [404, 'Unknown model', 'mira_model_unavailable', 503],
+    [422, { code: 'content_policy_violation' }, 'mira_request_declined', 422],
+    [429, { code: 'insufficient_quota' }, 'mira_provider_billing', 503],
+  ];
+  let problem;
+  let requests = 0;
+  const chat = await providerTestChat(t, async url => {
+    requests += 1;
+    assert.equal(String(url), 'https://scriptninja.pro/api/v1/chat/completions');
+    return Response.json({ error: problem.body }, { status: problem.status });
+  });
+  for (const [status, reason, code, httpStatus] of cases) {
+    problem = { status, body: typeof reason === 'string' ? reason : { ...reason, message: 'private upstream details' } };
+    const result = await chat();
+    const body = await result.json();
+    assert.equal(result.status, httpStatus);
+    assert.equal(body.code, code);
+    assert.equal(body.retryable, false);
+    assert.doesNotMatch(body.error, /not fully configured|private upstream details/i);
+  }
+  assert.equal(requests, cases.length);
+});
+
+test('a rate-limited Fast model reports recovery timing and leaves the Pro primary available', async t => {
+  const models = [];
+  const chat = await providerTestChat(t, async (url, options) => {
+    const { model } = JSON.parse(options.body);
+    models.push(model);
+    if (model === 'ninja-pro') {
+      return Response.json({ choices: [{ message: { content: 'Pro answer' }, finish_reason: 'stop' }] });
+    }
+    const status = model === 'ninja-fast' ? 429 : 503;
+    return Response.json({ error: 'busy' }, { status });
+  });
+  let firstCallCount = 0;
+  for (let i = 0; i < 2; i++) {
+    const result = await chat('mira-fast');
+    assert.equal(result.status, 429);
+    assert.ok(Number(result.headers.get('retry-after')) > 0);
+    assert.equal((await result.json()).code, 'mira_provider_rate_limited');
+    if (i === 0) firstCallCount = models.length;
+    else assert.equal(models.length, firstCallCount);
+  }
+  const pro = await chat('mira-pro');
+  assert.equal(pro.status, 200);
+  assert.equal(pro.headers.get('x-mira-provider'), 'script-ninja');
+  assert.equal(JSON.parse(await pro.text()).message.content, 'Pro answer');
+  assert.deepEqual(models.slice(0, 2), ['ninja-fast', 'ninja-fast']);
+  assert.ok(models.slice(2, -1).includes('deepseek-v4-flash'));
+  assert.equal(models.at(-1), 'ninja-pro');
+});
+
 test('returns a stream-compatible DeepSeek response for desktop coding fallback', async () => {
   const originalFetch = globalThis.fetch;
   const originalKey = process.env.DEEPSEEK_API_KEY;

@@ -2524,7 +2524,7 @@ export default function useChat() {
               cancelPendingStreamFlushes();
               setStreamingContent('');
               setThinkingContent('');
-              if (timedOut || !ENABLE_MODEL_QUALITY_RETRIES) {
+              if (err?.retryable === false || timedOut || !ENABLE_MODEL_QUALITY_RETRIES) {
                 fullText = buildEvidenceFallbackAnswer(
                   groundingSearchData,
                   groundingSearchQuery || content,

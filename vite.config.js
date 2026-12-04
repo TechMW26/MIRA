@@ -27,7 +27,7 @@ export default defineConfig({
         clientsClaim: true,
         skipWaiting: true,
         importScripts: ['/pwa-cache-reset-v3.js'],
-        navigateFallbackDenylist: [/^\/api\//],
+        navigateFallbackAllowlist: [/^\/(?:auth|voice|chat\/[^/?]+|project\/[^/?]+(?:\/chat\/[^/?]+)?)?\/?(?:\?.*)?$/],
         maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
       },
       devOptions: {

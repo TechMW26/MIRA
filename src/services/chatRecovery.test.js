@@ -1,6 +1,31 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { runChatCompletion, sendChatMessage } from './api.js';
+import { runAgentTask } from './agentTask.js';
+
+test('one terminal chat error ends the turn without a health check, replay, or provider switch', async () => {
+  const originalFetch = globalThis.fetch;
+  const calls = [];
+  globalThis.fetch = async url => {
+    calls.push(String(url));
+    return Response.json({
+      error: 'The model provider rejected this request.',
+      code: 'mira_request_rejected',
+      retryable: false,
+    }, { status: 503 });
+  };
+  try {
+    const generate = () => sendChatMessage([{ role: 'user', content: 'Plan a workshop.' }], undefined, [], {
+      model: 'mira-pro', desktopCoding: true,
+    });
+    await assert.rejects(runAgentTask({ goal: 'Plan a workshop.', generate }), {
+      name: 'ChatHttpError', status: 503, code: 'mira_request_rejected', retryable: false,
+    });
+    assert.deepEqual(calls, ['/api/chat']);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
 
 test('diagnoses and retries one transient chat failure', async () => {
   const originalFetch = globalThis.fetch;
@@ -47,6 +72,21 @@ test('diagnoses and retries one transient chat failure', async () => {
   } finally {
     globalThis.fetch = originalFetch;
   }
+});
+
+test('an exhausted provider cooldown does not trigger an early replay', async () => {
+  const originalFetch = globalThis.fetch;
+  let calls = 0;
+  globalThis.fetch = async () => {
+    calls++;
+    return Response.json({ error: 'Please try again shortly.', retryable: true }, {
+      status: 429, headers: { 'Retry-After': '30' },
+    });
+  };
+  try {
+    await assert.rejects(runChatCompletion({ messages: [{ role: 'user', content: 'Hello' }] }), { status: 429, retryAfterMs: 30000 });
+    assert.equal(calls, 1);
+  } finally { globalThis.fetch = originalFetch; }
 });
 
 test('does not send the same request twice while the model host is cold', async () => {
