@@ -209,7 +209,7 @@ function buildStepPrompt({ goal, context, plan, step, index, results }) {
     context ? `Available context and verified evidence:\n${compact(context)}` : '',
     priorResults ? `Prior step results (failed or incomplete work is not verified evidence):\n${priorResults}` : '',
     index === plan.length - 1
-      ? 'This is the final synthesis step. Return the polished answer that should be shown directly to the user. Answer the original goal, preserve relevant source URLs, use prior conversation facts to resolve references, discard irrelevant evidence, and do not mention the workflow or internal reasoning.'
+      ? 'This is the final synthesis step. Return the polished answer that should be shown directly to the user. Keep the precision and qualifications of measured or reported values. Answer the original goal, preserve relevant source URLs, use prior conversation facts to resolve references, discard irrelevant evidence, and do not mention the workflow or internal reasoning.'
       : 'Return only the useful result of this step. Do not expose hidden reasoning, planning syntax, or tool mechanics.',
   ].filter(Boolean).join('\n\n');
 }
@@ -323,6 +323,7 @@ export function buildTaskConclusionPrompt({ goal, context, plan, results }) {
     'Honor the requested length and format. Lead with a clear conclusion or recommendation. Include concrete prioritized action items when the user needs a decision or plan.',
     'For planning requests, deliver a usable plan with ordered phases, dependencies, suggested timing, and measurable outcomes. Label assumptions and proposed owners; do not invent commitments or claim suggested actions were executed.',
     'For research, synthesize relevant evidence into conclusions and cite supporting source URLs. For execution, state what was actually completed, what remains, and the next actions.',
+    'Check every conclusion against the cited evidence before answering. Preserve its units, dates, precision, scope and uncertainty: an approximate observation cannot establish an exact value, a definition or a cause. Remove unsupported extra claims even when the main comparison is sound. Stop once the request is answered.',
     'Resolve references using the conversation context. Deduplicate the work and omit raw search excerpts, copied step reports, internal instructions, and verification chatter. Preserve readable Markdown paragraphs and lists.',
     results.some(result => result.status === 'error')
       ? 'Explicitly identify incomplete or failed work and its impact on the conclusion. Do not invent missing evidence or report the task as fully completed when a required part failed.'
