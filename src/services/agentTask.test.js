@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { MIRA_SELF_REFERENCE } from '../config/miraPersonality.js';
 import { completeChatResponse } from './responseContinuation.js';
 import {
   agentTaskUsedRecovery,
@@ -12,7 +13,28 @@ import {
   shouldRunAgentTask,
   buildTaskConclusionPrompt,
   buildTaskConversationContext,
+  taskWorkerSystemPrompt,
 } from './agentTask.js';
+
+test('only user-facing task phases inherit MIRA’s self-reference, and quoted source text survives delivery', async () => {
+  const phases = [];
+  const quotation = 'राज ने कहा, “मैं तैयार था।”';
+  const output = await runAgentTask({
+    goal: 'Make a workshop plan and reproduce the original quotation.',
+    context: quotation,
+    generate: async (prompt, options) => {
+      phases.push([options.phase, taskWorkerSystemPrompt(options).includes(MIRA_SELF_REFERENCE)]);
+      assert.ok(prompt.includes(quotation));
+      if (options.phase === 'planning') return JSON.stringify([
+        { title: 'Outline', instruction: 'Outline the workshop', tool: 'reason' },
+        { title: 'Finish', instruction: 'Complete the plan', tool: 'reason' },
+      ]);
+      return `Workshop plan\n1. Welcome the participants.\n2. Read the original quotation: ${quotation}`;
+    },
+  });
+  assert.deepEqual(phases, [['planning', false], ['executing', false], ['executing', true], ['synthesizing', true]]);
+  assert.ok(extractAgentTaskAnswer(output).includes(quotation));
+});
 
 test('task worker keeps old constraints, project context and complete continued step output', async () => {
   const history = [{role:'user',content:'ORIGINAL_CONSTRAINT: no weekend sessions.'}, ...Array.from({length:10},()=>({role:'assistant',content:'Later discussion.'}))];
@@ -182,8 +204,8 @@ test('executes planned research and reasoning sequentially before returning the 
   assert.equal(generatedPrompts.length, 3);
   assert.deepEqual(generationOptions, [
     { phase: 'planning', think: false },
-    { phase: 'executing', think: false },
-    { phase: 'synthesizing', think: false },
+    { phase: 'executing', userFacing: true, think: false },
+    { phase: 'synthesizing', userFacing: true, think: false },
   ]);
   assert.match(output, /Benchmark/);
   assert.match(output, /product A for speed/);

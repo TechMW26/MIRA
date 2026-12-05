@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { MIRA_SELF_REFERENCE } from '../src/config/miraPersonality.js';
 import {
   POST,
   prepareDeepSeekTools,
@@ -129,6 +130,32 @@ test('keeps Pollinations credentials server-side for code completion', async () 
     globalThis.fetch = originalFetch;
     if (originalKey === undefined) delete process.env.POLLINATIONS_API_KEY;
     else process.env.POLLINATIONS_API_KEY = originalKey;
+  }
+});
+
+test('workspace replies receive MIRA’s self-reference while commit and completion prompts stay artifact-only', async t => {
+  const prompts = [];
+  const originalKey = process.env.POLLINATIONS_API_KEY;
+  process.env.POLLINATIONS_API_KEY = 'test-only';
+  t.after(() => {
+    if (originalKey === undefined) delete process.env.POLLINATIONS_API_KEY;
+    else process.env.POLLINATIONS_API_KEY = originalKey;
+  });
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    if (String(url).endsWith('/models')) return Response.json([{name:'quick-code', output_modalities:['text']}]);
+    prompts.push(JSON.parse(options.body).messages);
+    return Response.json({choices:[{message:{content:'Result'},finish_reason:'stop'}]});
+  });
+  const quotation = 'राज ने कहा, “मैं तैयार था।”';
+  for (const task of ['workspace-synthesis', 'commit', 'completion']) {
+    const response = await POST(new Request('http://localhost/api/code-assist', {
+      method:'POST', headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({task, request:'Summarize the workspace.', evidence:quotation, diff:quotation, prefix:quotation}),
+    }));
+    assert.equal(response.status, 200);
+    const [instructions, source] = prompts.at(-1);
+    assert.equal(instructions.content.includes(MIRA_SELF_REFERENCE), task === 'workspace-synthesis');
+    assert.ok(source.content.includes(quotation));
   }
 });
 

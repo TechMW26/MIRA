@@ -91,6 +91,7 @@
     "files": [
       "dist/**/*",
       "desktop/**/*",
+      "src/config/miraPersonality.js",
       "package.json",
       "!node_modules/**/*"
     ],

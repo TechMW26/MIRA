@@ -31,7 +31,7 @@ const MIRA_VOICE_PROMPT = [
 ].join(' ');
 
 function cleanMessages(messages, systemPrompt = '') {
-  const systemParts = [String(systemPrompt || '').trim(), MIRA_VOICE_PROMPT];
+  const systemParts = [MIRA_VOICE_PROMPT, String(systemPrompt || '').trim()];
   const context = [];
   for (const message of messages.slice(-60)) {
     if (!message || typeof message !== 'object') continue;

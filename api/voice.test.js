@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { GET as health } from './voice-health.js';
 import { POST as speech } from './voice-speech.js';
 import { POST as chat } from './voice-chat.js';
+import { MIRA_SELF_REFERENCE } from '../src/config/miraPersonality.js';
 
 async function withVoiceEnvironment(run) {
   const originalFetch = globalThis.fetch;
@@ -126,6 +127,26 @@ test('voice chat streams from the DeepSeek voice provider with Mira and conversa
       { role: 'assistant', content: 'Earlier context' },
       { role: 'user', content: 'Hello' },
     ]);
+  });
+});
+
+test('voice keeps MIRA’s own self-reference rule and the latest user turn with long project context', async () => {
+  await withDeepSeekEnvironment(async () => {
+    const question = 'Hindi mein batao ki tum kya kar sakte ho.';
+    globalThis.fetch = async (_url, options) => {
+      const payload = JSON.parse(options.body);
+      const system = payload.messages[0].content;
+      assert.ok(system.includes(MIRA_SELF_REFERENCE));
+      assert.ok(system.indexOf(MIRA_SELF_REFERENCE) < system.indexOf('PROJECT_CONTEXT'));
+      assert.equal(system.length, 60000);
+      assert.equal(payload.messages.at(-1).content, question);
+      return new Response('data: [DONE]\n\n', { headers: { 'Content-Type': 'text/event-stream' } });
+    };
+    const response = await chat(new Request('http://localhost/api/voice-chat', {
+      method: 'POST',
+      body: JSON.stringify({ systemPrompt: 'PROJECT_CONTEXT '.repeat(6000), messages: [{ role: 'user', content: question }] }),
+    }));
+    assert.equal(response.status, 200);
   });
 });
 

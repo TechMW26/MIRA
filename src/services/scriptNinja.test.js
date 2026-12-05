@@ -5,6 +5,8 @@ import {POST, miraChatResponse, deepSeekChatResponse} from '../../api/chat.js';
 import {GET} from '../../api/health.js';
 import { resolveScriptNinjaModel } from '../../api/_scriptNinja.js';
 import { normalizeModel, getSelectedModel, setSelectedModel } from './modelPreference.js';
+import { MIRA_SELF_REFERENCE } from '../config/miraPersonality.js';
+import { composeMiraSystemPrompt } from '../config/systemPrompt.js';
 
 async function mocked(fetchImpl, run) {
   const originalFetch = globalThis.fetch;
@@ -79,6 +81,26 @@ test('chat routes MIRA Pro to the pro provider model and returns a public alias'
     assert.equal(result.model, 'mira-pro');
     assert.equal(result.message.content, 'Detailed answer');
   });
+});
+
+test('Fast and Pro give the provider the current self-reference policy once, including for stale tabs', async () => {
+  const current = composeMiraSystemPrompt('The user wants a reply in Hinglish.');
+  const stale = current.replace(MIRA_SELF_REFERENCE, 'Use feminine grammatical self-reference where the language requires it, without volunteering a gender explanation.');
+  const messages = [
+    { role: 'assistant', content: 'Main bata sakta hoon.' },
+    { role: 'user', content: 'Ravi ne kaha “main kar sakta hoon”. What did he say?' },
+  ];
+  for (const [model, systemPrompt] of [['mira-fast', current], ['mira-pro', stale]]) {
+    await mocked(async (_url, options) => {
+      const body = JSON.parse(options.body);
+      const policy = body.messages[0].content;
+      assert.ok(policy.startsWith(current));
+      assert.equal(policy.split(MIRA_SELF_REFERENCE).length, 2);
+      assert.equal(policy.split('TALIO WORKPLACE:').length, 2);
+      assert.deepEqual(body.messages.slice(1), messages);
+      return Response.json({ choices: [{ message: { content: 'Done.' }, finish_reason: 'stop' }] });
+    }, () => miraChatResponse({ model, systemPrompt, messages }));
+  }
 });
 
 test('primary chat allocates a full response budget and preserves the real conversation without identity examples', async () => {

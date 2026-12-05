@@ -1,6 +1,7 @@
 export const config = { maxDuration: 30 };
 import { guardRequest } from './_requestSecurity.js';
 import { requestScriptNinja, scriptNinjaConfigured } from './_scriptNinja.js';
+import { MIRA_SELF_REFERENCE } from '../src/config/miraPersonality.js';
 
 const POLLINATIONS_ORIGIN = String(process.env.POLLINATIONS_API_URL || 'https://gen.pollinations.ai')
   .trim()
@@ -453,7 +454,10 @@ export async function POST(request) {
         kind: task,
       });
     const chatMessages = [
-      { role: 'system', content: 'You are a fast, precise coding copilot. Follow the output contract exactly and never expose credentials.' },
+      { role: 'system', content: [
+        'You are a fast, precise coding copilot. Follow the output contract exactly and never expose credentials.',
+        task === 'workspace-synthesis' ? MIRA_SELF_REFERENCE : '',
+      ].filter(Boolean).join(' ') },
       { role: 'user', content: prompt },
     ];
     if (scriptNinjaConfigured()) {

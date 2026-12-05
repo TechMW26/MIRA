@@ -34,6 +34,15 @@ test('assistant identity questions stay conversational and produce a grounded MI
   assert.doesNotMatch(buildAssistantIdentityResponse(), /definition|pronoun|dictionary/i);
 });
 
+test('MIRA answers questions about her own pronouns without changing the speaker of a writing request', () => {
+  for (const question of ['What are your pronouns?', 'MIRA, are you female?', "What's your gender?"]) {
+    assert.equal(isAssistantIdentityQuestion(question), true);
+    assert.match(buildAssistantIdentityResponse(question), /female AI assistant.*she\/her/);
+  }
+  assert.equal(isAssistantIdentityQuestion('What are his pronouns?'), false);
+  assert.equal(isAssistantIdentityQuestion('Translate “What are your pronouns?” into French'), false);
+});
+
 test('routes only explicit previous-image edits through image context', () => {
   assert.equal(isPreviousImageEditRequest('Make an image of a blue elephant'), false);
   assert.equal(isPreviousImageEditRequest('Change the previous image background to blue'), true);

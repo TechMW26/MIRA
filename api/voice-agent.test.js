@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { issueVoiceToken, voiceAgentConfiguration, VOICE_LANGUAGES } from './_voiceAgent.js';
+import { MIRA_SELF_REFERENCE } from '../src/config/miraPersonality.js';
 
 test('multilingual speech can switch throughout a conversation and supports Hinglish', () => {
   const config = voiceAgentConfiguration().conversation_config;
@@ -21,6 +22,11 @@ test('private voice configuration has MIRA identity and honest capability limits
   const config = voiceAgentConfiguration();
   assert.equal(config.platform_settings.auth.enable_auth, true);
   assert.equal(config.platform_settings.privacy.record_voice, false);
+  assert.ok(config.conversation_config.agent.prompt.prompt.includes(MIRA_SELF_REFERENCE));
+  for (const preset of Object.values(config.conversation_config.language_presets)) {
+    const override = preset.overrides?.agent?.prompt?.prompt;
+    assert.ok(!override || override.includes(MIRA_SELF_REFERENCE));
+  }
   assert.match(config.conversation_config.agent.prompt.prompt, /MW FutureTech/);
   assert.match(config.conversation_config.agent.prompt.prompt, /receive no camera images/);
 });

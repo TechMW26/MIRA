@@ -221,7 +221,10 @@ async function runDesktopCodeAssist(body = {}) {
   }
   const result = await requestDeepSeekChat({
     apiKey: key,
-    systemPrompt: 'You are MIRA’s desktop coding assistant. Return only the requested result and never expose credentials.',
+    systemPrompt: [
+      'You are MIRA’s desktop coding assistant. Return only the requested result and never expose credentials.',
+      task === 'workspace-synthesis' ? (await import('../src/config/miraPersonality.js')).MIRA_SELF_REFERENCE : '',
+    ].filter(Boolean).join(' '),
     messages: [{ role: 'user', content: desktopAssistPrompt(task, body) }],
     maxTokens: task === 'commit' ? 120 : task === 'github-comment' ? 600 : 2_000,
     think: task === 'workspace-synthesis',
