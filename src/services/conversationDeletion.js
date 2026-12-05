@@ -18,6 +18,7 @@ export function conversationDeletionUpdates(uid, convId, {projectId, projectOwne
 export function evictDeletedConversation(storage, uid, convId) {
   try {
     storage?.removeItem(`mira-messages-${convId}`);
+    storage?.removeItem(`mira-messages-${uid}-${convId}`);
     const key = `mira-conversations-${uid}`;
     const cached = JSON.parse(storage?.getItem(key) || '[]');
     if (Array.isArray(cached)) storage?.setItem(key, JSON.stringify(cached.filter(chat => chat.id !== convId)));

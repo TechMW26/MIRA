@@ -58,6 +58,48 @@ test('recognizes complete NDJSON and SSE responses', async () => {
   ]) assert.equal((await readChatResponse(new Response(wire))).incomplete, false);
 });
 
+test('fragmented SSE framing, Unicode and heartbeats never leak into the answer', async () => {
+  const wire = [
+    ': keepalive', 'id: 12', 'retry: 500', 'event: message',
+    'data: {"choices":[{"delta":{"content":"Café ☕"}}]}', '',
+    'data: [DONE]', '',
+  ].join('\r\n');
+  const bytes = new TextEncoder().encode(wire);
+  const stream = new ReadableStream({
+    start(controller) {
+      for (const byte of bytes) controller.enqueue(Uint8Array.of(byte));
+      controller.close();
+    },
+  });
+  const visible = [];
+  const result = await readChatResponse(new Response(stream), chunk => visible.push(chunk.answerFull));
+  assert.deepEqual(visible, ['Café ☕']);
+  assert.equal(result.incomplete, false);
+});
+
+test('delivers a completed answer while the connection is still open', async () => {
+  let cancelled = false;
+  const stream = new ReadableStream({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode(
+        'data: {"choices":[{"delta":{"content":"Ready"},"finish_reason":"stop"}]}\n\nda',
+      ));
+    },
+    cancel() { cancelled = true; },
+  });
+  const result = await readChatResponse(new Response(stream), undefined, AbortSignal.timeout(1000));
+  assert.equal(result.answer, 'Ready');
+  assert.equal(result.incomplete, false);
+  assert.equal(cancelled, true);
+});
+
+test('buffered responses use the same framing rules, including an unterminated last line', async () => {
+  const response = { text: async () => '{"message":{"content":"First "}}{"message":{"content":"second"}}\n{"done":true}' };
+  const result = await readChatResponse(response);
+  assert.equal(result.answer, 'First second');
+  assert.equal(result.incomplete, false);
+});
+
 test('continuation retains previous text and sends context without tools', async () => {
   const requests = [];
   const visible = [];

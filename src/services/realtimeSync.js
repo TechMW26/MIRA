@@ -18,7 +18,7 @@ export function createThrottledRealtimeWriter(write, {
   };
 
   const schedule = () => {
-    if (closed || timer || !pending) return;
+    if (closed || timer || inFlight || !pending) return;
     const delay = Math.max(0, interval - (Date.now() - lastWriteAt));
     timer = setTimeout(flush, delay);
   };
@@ -26,10 +26,6 @@ export function createThrottledRealtimeWriter(write, {
   const flush = async () => {
     timer = null;
     if (closed || !pending) return;
-    if (inFlight) {
-      schedule();
-      return;
-    }
     const payload = pending;
     pending = null;
     lastWriteAt = Date.now();

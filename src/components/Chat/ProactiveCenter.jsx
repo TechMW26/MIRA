@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Bell, X } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
 import { claimDueProactiveEvents, createReminder, EVENT_TYPES, readProactiveStore, subscribeProactiveStore, updateProactiveEvent, updateProactiveSettings } from '../../services/proactiveEvents.js';
@@ -13,6 +13,16 @@ export default function ProactiveCenter() {
   const [storeOwner, setStoreOwner] = useState('');
   const [title, setTitle] = useState(''), [date, setDate] = useState(''), [error, setError] = useState('');
   const [section, setSection] = useState('schedules');
+  const trigger = useRef(null);
+  const closeActivity = () => { setOpen(false); trigger.current?.focus({ preventScroll: true }); };
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (event) => {
+      if (event.key === 'Escape') { event.preventDefault(); closeActivity(); }
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [open]);
   const uid = user?.uid;
   const { currentConversationId } = useChatContext();
   const [draft, setDraft] = useState(null);
@@ -57,10 +67,16 @@ export default function ProactiveCenter() {
   const update = (event, action) => change(() => {
     updateProactiveEvent(uid, event.id, action, { until: Date.now() + 600_000 }); setAlerts(previous => previous.filter(e => e.id !== event.id));
   });
+  const toggleActivity = () => {
+    if (open) { closeActivity(); return; }
+    setDraft(null);
+    if (alerts.length) { setSection('reminders'); setAlerts([]); }
+    setOpen(true);
+  };
   return <>
-    <button type="button" className="mira-activity-trigger" style={{ right: window.miraDesktop ? 160 : 16 }} aria-label="Open Mira activity and reminders" aria-expanded={open} onClick={() => { setDraft(null); setOpen(!open); }}><Bell size={16} /><span>Activity{events.length ? ` · ${events.length}` : ''}</span></button>
+    <button type="button" ref={trigger} className="mira-activity-trigger" aria-label="Open Mira activity and reminders" aria-expanded={open} onClick={toggleActivity}><Bell size={16} /><span>Activity{events.length ? ` · ${events.length}` : ''}</span></button>
     {open && <section className="mira-activity-panel" role="dialog" aria-modal="false" aria-label="Mira activity and reminders">
-      <header><h2>Activity</h2><button type="button" aria-label="Close activity" onClick={() => setOpen(false)}><X size={18} /></button></header>
+      <header><h2>Activity</h2><button type="button" aria-label="Close activity" onClick={closeActivity}><X size={18} /></button></header>
       <div className="mira-activity-sections" aria-label="Activity views">{[['schedules', 'Scheduled prompts'], ['reminders', 'Device reminders']].map(([key, label]) => <button key={key} type="button" aria-pressed={section === key} onClick={() => setSection(key)}>{label}</button>)}</div>
       {section === 'schedules' ? <ScheduledPrompts key={currentDraft?.key || 'manual'} draft={currentDraft} /> : <>
       <p className="mira-activity-note">Reminders live on this device. Keep Mira running for timely alerts; overdue reminders appear when you return.</p>
@@ -83,6 +99,7 @@ export default function ProactiveCenter() {
       </article>)}</div>
       </>}
     </section>}
+    {!open && alerts.length > 0 && <span className="sr-only" role="status">{alerts.length === 1 ? 'One activity alert' : `${alerts.length} activity alerts`}. Open Activity for details.</span>}
     {!open && alerts.length > 0 && <aside className="mira-activity-alert" role="alert"><button className="mira-activity-alert-close" type="button" aria-label="Hide reminder alert" onClick={() => setAlerts([])}><X size={16} /></button>{alerts.map(event => <div key={event.id}><strong>{event.title}</strong><div><button type="button" onClick={() => update(event, 'snooze')}>Snooze 10m</button><button type="button" onClick={() => update(event, 'dismiss')}>Dismiss</button><button type="button" onClick={() => { setSection('reminders'); setOpen(true); }}>Details</button></div></div>)}</aside>}
   </>;
 }

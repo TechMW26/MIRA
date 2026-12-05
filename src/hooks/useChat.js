@@ -23,6 +23,9 @@ import {
   deleteConversation,
   addMessage,
   updateMessage,
+  updateStreamingReply,
+  queueTerminalReply,
+  resumeReplyDelivery,
   saveCitedMedia,
   deleteMessage,
   updateConversation,
@@ -990,21 +993,24 @@ export default function useChat() {
 
   const refreshWorkspaceHistory = useCallback(async () => {
     try {
+      if (!user?.uid) return;
+      const sameScope = () => scheduleScope.current?.uid === user.uid && scheduleScope.current?.conversationId === currentConversationId;
       const memory = await getDesktopWorkspaceMemory();
+      if (!sameScope()) return;
       const history = buildWorkspaceHistoryMessages(memory);
       workspaceHistoryRef.current = history;
-      setMessages((previous) => mergeWorkspaceHistoryMessages(
+      setMessages((previous) => sameScope() ? mergeWorkspaceHistoryMessages(
         history,
         currentConversationId
           ? previous.filter((message) => !message?.workspaceHistory)
           : [],
-      ));
+      ) : previous);
     } catch (error) {
       diagnosticWarn('context', 'desktop workspace history could not be restored', {
         error: error?.message || 'Unknown workspace history error',
       });
     }
-  }, [currentConversationId]);
+  }, [currentConversationId, user?.uid]);
 
   const persistConversationUpdate = useCallback(async (conversationId, data) => {
     if (!user?.uid || !conversationId) return;
@@ -1072,20 +1078,18 @@ export default function useChat() {
     const active = activeResponseRef.current;
     activeResponseRef.current = null;
     if (!active?.conversationId || !active?.messageId) return;
+    active.syncWriter?.cancel();
+    if (scheduleScope.current?.uid !== active.uid) return;
 
     const partialContent = String(active.content || '').trim();
-    await active.syncWriter?.finish();
     if (partialContent) {
-      setMessages((prev) => prev.map((message) => (
-        message.id === active.messageId
-          ? { ...message, content: partialContent, interrupted: true, isStreaming: false }
-          : message
-      )));
-      await updateMessage(active.conversationId, active.messageId, {
-        content: partialContent,
-        interrupted: true,
-        isStreaming: false,
-      });
+      const reply = { role: 'assistant', id: active.messageId, type: 'text', timestamp: active.timestamp,
+        streamStartedAt: active.timestamp, streamCompletedAt: Date.now(), generatedBy: active.author,
+        content: partialContent, interrupted: true, isStreaming: false };
+      queueTerminalReply(active.uid, active.conversationId, reply);
+      if (scheduleScope.current.conversationId === active.conversationId) {
+        setMessages(previous => orderMessages([...previous.filter(message => message.id !== reply.id), reply]));
+      }
       return;
     }
 
@@ -1182,9 +1186,15 @@ export default function useChat() {
   }, [refreshConversationTitle]);
 
   useEffect(() => {
-    if (!currentConversationId) {
+    workspaceHistoryRef.current = [];
+    return resumeReplyDelivery(user?.uid);
+  }, [user?.uid]);
+
+  useEffect(() => {
+    lastStableAssistantByIdRef.current.clear();
+    if (!user?.uid || !currentConversationId) {
       optimisticConversationIdRef.current = null;
-      setMessages(workspaceHistoryRef.current);
+      setMessages(user?.uid ? workspaceHistoryRef.current : []);
       return;
     }
 
@@ -1198,24 +1208,22 @@ export default function useChat() {
         optimisticConversationIdRef.current = null;
       }
       setMessages((previous) => {
+        if (scheduleScope.current.uid !== user.uid || scheduleScope.current.conversationId !== currentConversationId) return previous;
         const previousById = new Map((previous || []).map((msg) => [msg.id, msg]));
         const next = (msgs || []).map((incoming) => {
           if (!incoming?.id) return incoming;
           const prev = previousById.get(incoming.id);
           const stable = lastStableAssistantByIdRef.current.get(incoming.id);
-          const incomingContent = String(incoming.content || '');
-          const isAssistant = incoming.role === 'assistant';
-
-          if (isAssistant && incomingContent.trim()) {
-            lastStableAssistantByIdRef.current.set(incoming.id, incomingContent);
+          const merged = mergeRealtimeAssistantSnapshot(incoming, prev, stable);
+          if (merged.role === 'assistant' && merged.content?.trim()) {
+            lastStableAssistantByIdRef.current.set(incoming.id, merged.content);
           }
-
-          return mergeRealtimeAssistantSnapshot(incoming, prev, stable);
+          return merged;
         });
 
         // Preserve local echoes that were rendered instantly on send, until
         // Firebase catches up with the persisted server message.
-        const pendingLocalEchoes = (previous || []).filter((msg) => msg?.localEcho);
+        const pendingLocalEchoes = (previous || []).filter((msg) => msg?.localEcho || msg?.localOnly);
         const merged = mergeWorkspaceHistoryMessages(workspaceHistoryRef.current, next);
         if (!pendingLocalEchoes.length) return merged;
 
@@ -1229,9 +1237,9 @@ export default function useChat() {
         return orderMessages([...merged, ...unresolvedEchoes]);
 
       });
-    });
+    }, user.uid);
     return unsub;
-  }, [currentConversationId]);
+  }, [currentConversationId, user?.uid]);
 
   useEffect(() => {
     if (!currentConversationId || activeProjectId || isGenerating) return undefined;
@@ -1338,7 +1346,7 @@ export default function useChat() {
       let isNewChat = false;
       let createdConversationId = null;
       let projectConversationAttached = false;
-      const isStartupCurrent = () => generationRunRef.current === runId && !abortRef.current;
+      const isStartupCurrent = () => generationRunRef.current === runId && !abortRef.current && scheduleScope.current?.uid === user.uid;
       const discardCreatedConversation = async () => {
         if (!createdConversationId) return;
         if (projectConversationAttached && activeProjectId) {
@@ -1459,7 +1467,7 @@ export default function useChat() {
         }
       }
 
-      const isCurrentRun = () => generationRunRef.current === runId && !abortRef.current;
+      const isCurrentRun = () => generationRunRef.current === runId && !abortRef.current && scheduleScope.current?.uid === user.uid;
       cancelPendingStreamFlushes();
       setIsStartingChat(false);
       setIsGenerating(true);
@@ -1468,6 +1476,29 @@ export default function useChat() {
 
       const replaceMessageId = options.replaceMessageId || null;
       let assistantMsgId = null;
+      let assistantTimestamp;
+      let finalized = false;
+      const finishReply = (fields) => {
+        if (finalized || !isCurrentRun() || !assistantMsgId || scheduleScope.current?.uid !== user.uid) return;
+        finalized = true;
+        const active = activeResponseRef.current;
+        if (active?.runId === runId) {
+          active.syncWriter?.cancel();
+          activeResponseRef.current = null;
+        }
+        const reply = {
+          id: assistantMsgId, role: 'assistant', type: 'text', timestamp: assistantTimestamp,
+          streamStartedAt: assistantTimestamp, generatedBy: messageAuthor,
+          ...fields, isStreaming: false, streamCompletedAt: Date.now(),
+        };
+        queueTerminalReply(user.uid, convId, reply);
+        if (scheduleScope.current.conversationId === convId) {
+          cancelPendingStreamFlushes();
+          setStreamingContent('');
+          setThinkingContent('');
+          setMessages(previous => orderMessages([...previous.filter(message => message.id !== reply.id), reply]));
+        }
+      };
       let completedAnswer = '';
 
       const textAttachments = attachments.filter((a) => !a.isImage);
@@ -1776,7 +1807,7 @@ export default function useChat() {
           .filter(Boolean)
           .join('\n\n');
 
-        const assistantTimestamp = Math.max(Date.now(), userTimestamp) + 1;
+        assistantTimestamp = Math.max(Date.now(), userTimestamp) + 1;
         const writeAssistant = () => addMessage(convId, {
           role: 'assistant',
           content: '',
@@ -1835,11 +1866,14 @@ export default function useChat() {
 
         activeResponseRef.current = {
           runId,
+          uid: user.uid,
+          timestamp: assistantTimestamp,
+          author: messageAuthor,
           conversationId: convId,
           messageId: assistantMsgId,
           content: '',
           syncWriter: createThrottledRealtimeWriter(
-            (payload) => updateMessage(convId, assistantMsgId, payload),
+            (payload) => updateStreamingReply(user.uid, convId, assistantMsgId, assistantTimestamp, payload),
             {
               intervalMs: activeProjectId ? 250 : 400,
               onError: (error) => console.warn('Answer live sync failed:', error?.message || error),
@@ -1880,32 +1914,23 @@ export default function useChat() {
           if (!isCurrentRun()) return;
           const update = { content: completedAnswer, isStreaming: false,
             ...(clarification ? { clarification, isClarification: true } : {}) };
-          await updateMessage(convId, assistantMsgId, update);
-          setMessages(prev => prev.map(message => message.id === assistantMsgId ? { ...message, ...update, localEcho: false } : message));
+          finishReply(update);
           await persistWorkspaceTurn(completedAnswer);
           return { answer: completedAnswer };
         }
 
         if (simpleGreeting) {
           const greetingResponse = buildGreetingResponse(content);
-          await updateMessage(convId, assistantMsgId, { content: greetingResponse, isStreaming: false });
-          setMessages((prev) => prev.map((message) => (
-            message.id === assistantMsgId
-              ? { ...message, content: greetingResponse, isStreaming: false, localEcho: false }
-              : message
-          )));
+          completedAnswer = greetingResponse;
+          finishReply({ content: greetingResponse });
           await persistWorkspaceTurn(greetingResponse);
           return;
         }
 
         if (assistantIdentityQuestion) {
           const identityResponse = buildAssistantIdentityResponse();
-          await updateMessage(convId, assistantMsgId, { content: identityResponse, isStreaming: false });
-          setMessages((prev) => prev.map((message) => (
-            message.id === assistantMsgId
-              ? { ...message, content: identityResponse, isStreaming: false, localEcho: false }
-              : message
-          )));
+          completedAnswer = identityResponse;
+          finishReply({ content: identityResponse });
           await persistWorkspaceTurn(identityResponse);
           return;
         }
@@ -1938,8 +1963,8 @@ export default function useChat() {
                   isClarification: true,
                   isStreaming: false,
                 };
-                await updateMessage(convId, assistantMsgId, questionUpdate);
-                setMessages(previous => previous.map(message => message.id === assistantMsgId ? { ...message, ...questionUpdate } : message));
+                completedAnswer = decision.question;
+                finishReply(questionUpdate);
                 if (isNewChat) {
                   generateSmartTitle(content, decision.question).then((title) => {
                     persistConversationUpdate(convId, { title });
@@ -2336,7 +2361,8 @@ export default function useChat() {
 
           if (deterministicMediaReply) {
             if (!isCurrentRun()) return;
-            await updateMessage(convId, assistantMsgId, {
+            completedAnswer = deterministicMediaReply;
+            finishReply({
               content: deterministicMediaReply,
               isStreaming: false,
               ...(mediaForMessage ? { media: mediaForMessage } : {}),
@@ -3649,15 +3675,7 @@ export default function useChat() {
                 documentUpdate.exportStatus = 'failed';
                 documentUpdate.exportError = exportErr?.message || 'Export failed';
               }
-              await activeResponseRef.current?.syncWriter?.finish();
-              await updateMessage(convId, assistantMsgId, documentUpdate);
-              setMessages((prev) => {
-                const found = prev.some((msg) => msg.id === assistantMsgId);
-                const next = prev.map((msg) => (
-                  msg.id === assistantMsgId ? { ...msg, ...documentUpdate, localEcho: false } : msg
-                ));
-                return found ? next : [...next, { id: assistantMsgId, role: 'assistant', type: 'text', ...documentUpdate }];
-              });
+              finishReply(documentUpdate);
             } else {
               const assistantUpdate = {
                 content: fullText,
@@ -3668,15 +3686,7 @@ export default function useChat() {
                 ...(mediaForMessage ? { media: mediaForMessage } : {}),
                 ...(generatedMediaForMessage ? { generatedMedia: generatedMediaForMessage } : {}),
               };
-              await activeResponseRef.current?.syncWriter?.finish();
-              await updateMessage(convId, assistantMsgId, assistantUpdate);
-              setMessages((prev) => {
-                const found = prev.some((msg) => msg.id === assistantMsgId);
-                const next = prev.map((msg) => (
-                  msg.id === assistantMsgId ? { ...msg, ...assistantUpdate, localEcho: false } : msg
-                ));
-                return found ? next : [...next, { id: assistantMsgId, role: 'assistant', type: 'text', ...assistantUpdate }];
-              });
+              finishReply(assistantUpdate);
             }
 
             if (isNewChat && !isWorkplaceChat(convId)) {
@@ -3700,32 +3710,11 @@ export default function useChat() {
         }
       } catch (err) {
         console.error('Send message error:', err);
-        if (generationRunRef.current === runId && !abortRef.current) {
+        if (!finalized && isCurrentRun() && scheduleScope.current?.uid === user.uid) {
           const failureText = `Sorry, I couldn't complete that response. ${err?.message || 'Please try again.'}`;
           completedAnswer = failureText;
           if (assistantMsgId) {
-            setMessages((prev) => {
-              const found = prev.some((msg) => msg.id === assistantMsgId);
-              const next = prev.map((msg) => (
-                msg.id === assistantMsgId
-                  ? { ...msg, content: failureText, isStreaming: false, localEcho: false }
-                  : msg
-              ));
-              return found ? next : [...next, {
-                id: assistantMsgId,
-                role: 'assistant',
-                content: failureText,
-                type: 'text',
-                isStreaming: false,
-              }];
-            });
-            await activeResponseRef.current?.syncWriter?.finish();
-            updateMessage(convId, assistantMsgId, {
-              content: failureText,
-              isStreaming: false,
-            }).catch((persistErr) => {
-              console.warn('Failed to persist terminal chat error:', persistErr?.message);
-            });
+            finishReply({ content: failureText });
           } else {
             // Persistence can fail before an assistant record exists. Always
             // surface a terminal response locally instead of leaving the user
@@ -3750,14 +3739,10 @@ export default function useChat() {
           });
         }
         if (generationRunRef.current !== runId) return;
-        if (activeResponseRef.current?.runId === runId) {
-          await activeResponseRef.current.syncWriter?.finish();
-          await updateMessage(
-            activeResponseRef.current.conversationId,
-            activeResponseRef.current.messageId,
-            { isStreaming: false, streamCompletedAt: Date.now() },
-          ).catch(() => {});
-          activeResponseRef.current = null;
+        if (!finalized && isCurrentRun() && activeResponseRef.current?.runId === runId) {
+          const partial = activeResponseRef.current.content;
+          completedAnswer = partial || 'MIRA finished without returning an answer. Please retry your message.';
+          finishReply({ content: completedAnswer, interrupted: true });
         }
         cancelPendingStreamFlushes();
         setIsGenerating(false);

@@ -81,6 +81,7 @@ async function cancelChatAttempt(requestId) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ action: 'cancel', requestId }),
       keepalive: true,
+      signal: AbortSignal.timeout(5000),
     });
   } catch {
     // The attempt's local abort has already closed the client connection.
@@ -336,30 +337,13 @@ function extractCompleteJsonChunks(buffer) {
 
 export async function readChatResponse(response, onChunk, signal) {
   const toolState = { calls: new Map(), emitted: false };
-  const reader = response.body?.getReader();
-  if (!reader) {
-    const text = await response.text();
-    const parsed = parseStreamData(text.trim(), toolState);
-    const answer = parsed.answer || text;
-    if (parsed.thinking || answer) {
-      onChunk?.({
-        answerDelta: answer,
-        answerFull: answer,
-        thinkingDelta: parsed.thinking || '',
-        thinkingFull: parsed.thinking || '',
-      });
-    }
-    return { answer, thinking: parsed.thinking || '', finishReason: parsed.finishReason, incomplete: parsed.finishReason === 'length' };
-  }
-
-  const onAbort = () => {
-    try { reader.cancel(); } catch { /* ignore */ }
-  };
-  if (signal?.aborted) onAbort();
-  else signal?.addEventListener?.('abort', onAbort, { once: true });
+  const reader = response.body?.getReader?.();
+  const cancelReader = () => { reader?.cancel().catch(() => {}); };
+  if (signal?.aborted) cancelReader();
+  else signal?.addEventListener?.('abort', cancelReader, { once: true });
 
   const decoder = new TextDecoder();
-  let buffer = '';
+  const lineFragments = [];
   let fullAnswer = '';
   let fullThinking = '';
   let completed = false;
@@ -388,36 +372,43 @@ export async function readChatResponse(response, onChunk, signal) {
     });
   };
 
-  const flushBuffer = ({ includeRemainder = false } = {}) => {
-    const lines = buffer.split('\n');
-    buffer = lines.pop() || '';
-
-    for (const line of lines) {
-      const trimmed = line.trim();
-      if (!trimmed || trimmed.startsWith('event:') || trimmed.startsWith('id:')) continue;
+  const consumeLine = (line) => {
+    const trimmed = line.trim();
+    if (!trimmed || /^(?::|event:|id:|retry:)/.test(trimmed)) return;
+    if (trimmed.startsWith('{')) {
+      // Older bridges can concatenate multiple JSON messages on a single line.
+      for (const chunk of extractCompleteJsonChunks(trimmed).chunks) {
+        append(parseStreamData(chunk, toolState));
+      }
+    } else {
       const data = trimmed.startsWith('data:') ? trimmed.slice(5).trim() : trimmed;
       append(parseStreamData(data, toolState));
     }
+  };
 
-    const parsed = extractCompleteJsonChunks(buffer);
-    for (const chunk of parsed.chunks) {
-      append(parseStreamData(chunk, toolState));
+  // Packets can split the SSE prefix, a UTF-8 character, or a large NDJSON
+  // message. Keep the unfinished line intact until its delimiter arrives.
+  const consumeText = (text) => {
+    let start = 0;
+    for (let end = text.indexOf('\n'); end !== -1; end = text.indexOf('\n', start)) {
+      lineFragments.push(text.slice(start, end));
+      consumeLine(lineFragments.join(''));
+      lineFragments.length = 0;
+      start = end + 1;
     }
-    buffer = parsed.remainder;
-
-    if (includeRemainder) {
-      const remainder = buffer.trim();
-      if (remainder) {
-        const data = remainder.startsWith('data:') ? remainder.slice(5).trim() : remainder;
-        append(parseStreamData(data, toolState));
-      }
-      buffer = '';
-    }
+    if (start < text.length) lineFragments.push(text.slice(start));
   };
 
   try {
     const startedAt = Date.now();
-    while (true) {
+    let bufferedDocument = false;
+    if (!reader) {
+      const body = await response.text();
+      consumeText(body);
+      bufferedDocument = !/event-stream|ndjson/i.test(response.headers?.get?.('content-type') || '')
+        && !/^\s*data:/m.test(body);
+    }
+    while (reader && !completed) {
       if (signal?.aborted) {
         throw new DOMException('Generation stopped by user.', 'AbortError');
       }
@@ -437,16 +428,20 @@ export async function readChatResponse(response, onChunk, signal) {
       );
       if (done) break;
 
-      buffer += decoder.decode(value, { stream: true });
-      flushBuffer();
+      consumeText(decoder.decode(value, { stream: true }));
     }
 
-    flushBuffer({ includeRemainder: true });
+    if (!completed) {
+      consumeText(decoder.decode());
+      consumeLine(lineFragments.join(''));
+    }
+    if (bufferedDocument && fullAnswer) completed = true;
+    if (completed) cancelReader();
   } catch (error) {
     if (signal?.aborted || error?.name === 'AbortError' || !fullAnswer) throw error;
-    completed = false;
   } finally {
-    signal?.removeEventListener?.('abort', onAbort);
+    signal?.removeEventListener?.('abort', cancelReader);
+    reader?.releaseLock();
   }
 
   if (signal?.aborted) throw new DOMException('Generation stopped by user.', 'AbortError');
@@ -636,9 +631,9 @@ async function requestChatSegment({
         if (!retryCandidate) throw normalizedError;
 
         attemptController.abort();
-        await cancelChatAttempt(requestId);
         const [health] = await Promise.all([
           diagnoseChatFailure(normalizedError, attempt),
+          cancelChatAttempt(requestId),
           wait(getChatRetryDelayMs(attempt, normalizedError.retryAfterMs)),
         ]);
         if (!shouldRetryChatRequestAfterHealth(normalizedError, health)) {

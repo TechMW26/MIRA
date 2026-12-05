@@ -1,4 +1,5 @@
 import { useState, useMemo } from 'react';
+import { createPortal } from 'react-dom';
 import { canPreviewCode, combineWebArtifacts, extractCodeArtifacts } from '../../services/codeArtifacts.js';
 import { X, RefreshCw, Download, Code2, Eye, Copy, Check, Maximize2 } from 'lucide-react';
 
@@ -63,7 +64,7 @@ export default function CanvasPanel({ messages = [], onClose }) {
     setTimeout(() => URL.revokeObjectURL(anchor.href), 1000);
   }
 
-  return (
+  const content = (
     <div className={`flex flex-col ${fullscreen ? 'fixed inset-0 z-[300]' : 'h-full w-full'}`}
       style={fullscreen ? { background: 'var(--bg-primary)' } : undefined}>
       <div className="flex flex-wrap items-center gap-2 px-3 py-2 flex-shrink-0" style={{ borderBottom: '1px solid var(--border)' }}>
@@ -99,7 +100,7 @@ export default function CanvasPanel({ messages = [], onClose }) {
               </button>
             )}
           </>}
-          <button aria-label="Toggle full screen" onClick={() => setFullscreen(value => !value)} className="p-1.5 rounded-lg hover:opacity-70" style={{ color: 'var(--text-tertiary)' }}>
+          <button aria-label="Toggle full screen" aria-pressed={fullscreen} onClick={() => setFullscreen(value => !value)} className="p-1.5 rounded-lg hover:opacity-70" style={{ color: 'var(--text-tertiary)' }}>
             <Maximize2 size={12} />
           </button>
           <button aria-label="Close canvas" onClick={onClose} className="p-1.5 rounded-lg hover:opacity-70" style={{ color: 'var(--text-tertiary)' }}>
@@ -133,4 +134,5 @@ export default function CanvasPanel({ messages = [], onClose }) {
       </div>
     </div>
   );
+  return fullscreen ? createPortal(content, document.body) : content;
 }

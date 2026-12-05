@@ -54,7 +54,11 @@ export async function writeFirebaseValue(databaseUrl, path, value, options = {})
     credentials: 'omit',
     signal: options.signal || AbortSignal.timeout(8_000),
   });
-  if (!response.ok) throw new Error(`Firebase persistence returned HTTP ${response.status}.`);
+  if (!response.ok) {
+    const error = new Error(`Firebase persistence returned HTTP ${response.status}.`);
+    error.status = response.status;
+    throw error;
+  }
   if (response.status === 204) return null;
   return response.json().catch(() => null);
 }

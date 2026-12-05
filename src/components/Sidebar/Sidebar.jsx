@@ -75,7 +75,6 @@ export default function Sidebar() {
   } = useChatContext();
 
   // Auto-hide only after the pointer has remained outside for three seconds.
-  // Internal navigation never closes the sidebar; the close button remains explicit.
   const hideTimer = useRef(null);
   const missingConversationTimer = useRef(null);
   const cancelHide = useCallback(() => {
@@ -130,6 +129,13 @@ export default function Sidebar() {
   const [knowledgeLoading, setKnowledgeLoading] = useState(false);
   const projectFileInputRef = useRef(null);
   const sidebarRef = useRef(null);
+  function closeNavigation() {
+    setSidebarOpen(false);
+    document.querySelector('.sidebar-mobile-trigger')?.focus({ preventScroll: true });
+  }
+  useEffect(() => {
+    if (sidebarOpen) sidebarRef.current?.querySelector('[aria-label="Close chat navigation"]')?.focus({ preventScroll: true });
+  }, [sidebarOpen]);
   const contextMenuRef = useRef(null);
   const [moveMenuLeft, setMoveMenuLeft] = useState(false);
 
@@ -570,7 +576,7 @@ export default function Sidebar() {
     }
     return entries.map(([label, convs]) => (
       <div key={label}>
-        <div className="px-2 py-1.5 text-[10px] font-bold uppercase tracking-widest sticky top-0 z-10" style={{ color: 'var(--text-tertiary)' }}>
+        <div className="px-2 py-1.5 text-[10px] font-bold uppercase tracking-widest" style={{ color: 'var(--text-tertiary)' }}>
           {label}
         </div>
         <div className="space-y-0.5">
@@ -579,21 +585,24 @@ export default function Sidebar() {
             return (
               <div
                 key={conv.id}
-                onClick={() => {
-                  if (currentConversationId !== conv.id) stopChatGeneration();
-                  setCurrentConversationId(conv.id);
-                }}
                 onContextMenu={(e) => handleContextMenu(e, conv)}
                 draggable={showDrag}
                 onDragStart={(e) => handleDragStart(e, conv.id)}
-                className={`group flex items-center gap-2.5 px-3 py-2.5 rounded-xl cursor-pointer transition-all duration-200 relative ${isActive ? 'shadow-sm' : ''}`}
+                className={`group flex items-center gap-1 px-2 rounded-xl transition-all duration-200 relative ${isActive ? 'shadow-sm' : ''}`}
                 style={{ background: isActive ? 'var(--accent-glow)' : 'transparent', color: isActive ? 'var(--text-primary)' : 'var(--text-secondary)' }}
               >
-                <MessageSquare size={14} className="flex-shrink-0" style={{ color: isActive ? 'var(--accent)' : 'var(--text-tertiary)' }} />
-                <span className="truncate text-sm flex-1">{conv.title || 'New Chat'}</span>
-                <button
+                <button type="button" aria-current={isActive ? 'page' : undefined}
+                  className="flex flex-1 min-w-0 gap-2.5 py-2.5 px-1 items-center text-left"
+                  onClick={() => {
+                    closeNavigation();
+                    if (!isActive) setCurrentConversationId(conv.id);
+                  }}>
+                  <MessageSquare size={14} className="flex-shrink-0" style={{ color: isActive ? 'var(--accent)' : 'var(--text-tertiary)' }} />
+                  <span className="truncate text-sm">{conv.title || 'New Chat'}</span>
+                </button>
+                <button type="button" aria-label={`Options for ${conv.title || 'New Chat'}`}
                   onClick={(e) => { e.stopPropagation(); handleContextMenu(e, conv); }}
-                  className="opacity-0 group-hover:opacity-100 p-1 rounded-lg transition-all"
+                  className="mira-chat-options opacity-0 group-hover:opacity-100 focus-visible:opacity-100 p-2 rounded-lg transition-all"
                   style={{ color: 'var(--text-tertiary)' }}
                 >
                   <MoreHorizontal size={14} />
@@ -611,6 +620,7 @@ export default function Sidebar() {
       {/* Mobile overlay */}
       {sidebarOpen && (
         <div
+          onClick={closeNavigation}
           className="fixed inset-0 backdrop-blur-sm z-40 lg:hidden animate-fade-in"
           style={{ background: 'var(--overlay-bg)' }}
         />
@@ -618,6 +628,10 @@ export default function Sidebar() {
 
       <aside
         ref={sidebarRef}
+        id="mira-chat-navigation"
+        aria-label="Chat navigation"
+        inert={sidebarOpen ? undefined : true}
+        onKeyDown={event => { if (event.key === 'Escape') { event.stopPropagation(); closeNavigation(); } }}
         onMouseEnter={cancelHide}
         onMouseLeave={scheduleHide}
         className={`mira-sidebar ${sidebarOpen ? 'open' : ''} fixed inset-y-0 left-0 z-50 flex flex-col h-full`}
@@ -655,6 +669,7 @@ export default function Sidebar() {
             <div className="flex flex-shrink-0 items-center gap-0.5">
               <button
                 onClick={() => {
+                  closeNavigation();
                   startNewChat();
                 }}
                 className="p-2 rounded-xl transition-all duration-200 hover:scale-105"
@@ -664,7 +679,8 @@ export default function Sidebar() {
                 <Plus size={15} />
               </button>
               <button
-                onClick={() => setSidebarOpen(false)}
+                aria-label="Close chat navigation"
+                onClick={closeNavigation}
                 className="p-2 rounded-md transition-all duration-200 hover:scale-105"
                 style={{ color: 'var(--text-secondary)' }}
                 title="Close sidebar"
@@ -731,9 +747,10 @@ export default function Sidebar() {
             </section>
           )}
 
+          <div className="mira-sidebar-history flex-1 min-h-0 overflow-y-auto">
           {/* ── PROJECT WORKSPACE VIEW ── */}
           {activeProjectId ? (
-            <div className="flex-1 overflow-y-auto px-2 space-y-3 pb-2">
+            <div className="px-2 space-y-3 pb-2">
               <div className="mx-1 rounded-xl p-3" style={{ background: 'var(--glass-bg)', border: '1px solid var(--border)' }}>
                 <div className="min-w-0">
                   <div className="min-w-0 px-1">
@@ -786,12 +803,11 @@ export default function Sidebar() {
                     {projects.map((p) => (
                       <div
                         key={p.id}
-                        onClick={(e) => { e.stopPropagation(); handleOpenProject(p); }}
                         onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); setProjectMenu(projectMenu === p.id ? null : p.id); }}
                         onDragOver={(e) => handleProjectDragOver(e, p.id)}
                         onDragLeave={handleProjectDragLeave}
                         onDrop={(e) => handleProjectDrop(e, p)}
-                        className={`group flex items-center gap-2 px-2.5 py-2 text-sm rounded-lg cursor-pointer transition-all relative ${
+                        className={`group flex items-center gap-1 px-2.5 text-sm rounded-lg transition-all relative ${
                           dragOverProjectId === p.id ? 'ring-1' : ''
                         }`}
                         style={{
@@ -800,12 +816,16 @@ export default function Sidebar() {
                           ...(dragOverProjectId === p.id ? { ringColor: 'var(--accent)' } : {}),
                         }}
                       >
-                        {dragOverProjectId === p.id ? <FolderOpen size={13} style={{ color: 'var(--accent)' }} /> : <Folder size={13} />}
-                        <span className="truncate flex-1">{p.name}</span>
-                        {p.pin && <Lock size={10} style={{ color: 'var(--text-tertiary)' }} />}
+                        <button type="button" onClick={() => handleOpenProject(p)}
+                          className="flex flex-1 min-w-0 items-center text-left gap-2 py-2">
+                          {dragOverProjectId === p.id ? <FolderOpen size={13} style={{ color: 'var(--accent)' }} /> : <Folder size={13} />}
+                          <span className="truncate flex-1">{p.name}</span>
+                          {p.pin && <Lock size={10} style={{ color: 'var(--text-tertiary)' }} />}
+                        </button>
                         <button
                           onClick={(e) => { e.stopPropagation(); setProjectMenu(projectMenu === p.id ? null : p.id); }}
-                          className="opacity-0 group-hover:opacity-100 p-0.5 rounded transition-all"
+                          aria-label={`Options for ${p.name}`}
+                          className="mira-chat-options opacity-0 group-hover:opacity-100 focus-visible:opacity-100 p-1 rounded transition-all"
                           style={{ color: 'var(--text-tertiary)' }}
                         >
                           <MoreHorizontal size={12} />
@@ -862,11 +882,13 @@ export default function Sidebar() {
               <div className="mx-4 mb-2" style={{ borderTop: '1px solid var(--border)' }} />
 
               {/* Conversations (unassigned) */}
-              <div className="flex-1 overflow-y-auto px-2 space-y-3 pb-2">
+              <div className="px-2 space-y-3 pb-2">
                 {renderChatList(grouped, true)}
               </div>
             </>
           )}
+
+          </div>
 
           {/* User */}
           <div className="p-3 relative" style={{ borderTop: '1px solid var(--border)' }}>
@@ -911,7 +933,7 @@ export default function Sidebar() {
 
       {projectInvitations[0] && projectInvitations[0].id !== dismissedInviteId && (
         <aside
-          className="fixed bottom-5 right-5 z-[220] w-[min(24rem,calc(100vw-2rem))] glass-strong rounded-2xl p-4 shadow-2xl animate-fade-in"
+          className="mira-project-invite fixed bottom-5 right-5 z-[220] w-[min(24rem,calc(100vw-2rem))] glass-strong rounded-2xl p-4 shadow-2xl animate-fade-in"
           style={{ border: '1px solid var(--border)' }}
           aria-live="polite"
           aria-label="New project invitation"

@@ -15,6 +15,8 @@ export default function HudOverlay() {
         type="button"
         onClick={() => setSidebarOpen(!sidebarOpen)}
         className="sidebar-mobile-trigger"
+        aria-expanded={sidebarOpen}
+        aria-controls="mira-chat-navigation"
         title={sidebarOpen ? 'Close sidebar' : 'Open sidebar'}
         aria-label={sidebarOpen ? 'Close sidebar' : 'Open sidebar'}
       >

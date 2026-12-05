@@ -15,6 +15,7 @@ export default function MainLayout() {
     showWorkspace,
     setShowWorkspace,
   } = useChatContext();
+  const shellRef = useRef(null);
   const workspaceSplitRef = useRef(null);
   const [workspacePercent, setWorkspacePercent] = useState(() => Number(localStorage.getItem('mira_workspace_width_percent')) || 58);
   const [desktopMiraExpression, setDesktopMiraExpression] = useState('neutral');
@@ -49,6 +50,29 @@ export default function MainLayout() {
   }
 
   useEffect(() => {
+    const viewport = window.visualViewport;
+    const shell = shellRef.current;
+    if (!viewport || !shell) return;
+    // Some mobile keyboards resize only the visible area. Preserve the normal
+    // layout when the user pinches to zoom.
+    const fitKeyboard = () => {
+      if (Math.abs(viewport.scale - 1) > 0.01) return;
+      if (viewport.height > 0 && viewport.height < window.innerHeight - 1) {
+        shell.style.setProperty('--mira-visible-height', `${viewport.height}px`);
+      } else {
+        shell.style.removeProperty('--mira-visible-height');
+      }
+    };
+    fitKeyboard();
+    viewport.addEventListener('resize', fitKeyboard);
+    window.addEventListener('resize', fitKeyboard);
+    return () => {
+      viewport.removeEventListener('resize', fitKeyboard);
+      window.removeEventListener('resize', fitKeyboard);
+    };
+  }, []);
+
+  useEffect(() => {
     document.body.classList.add('mira-hud', 'mira-hud-active');
     return () => {
       document.body.classList.remove('mira-hud', 'mira-hud-active');
@@ -56,12 +80,14 @@ export default function MainLayout() {
   }, []);
 
   return (
-    <div className="app-shell relative flex overflow-hidden" style={{ background: 'var(--bg-primary)' }}>
+    <div ref={shellRef} className="app-shell relative flex overflow-hidden" style={{ background: 'var(--bg-primary)' }}>
       <Sidebar />
 
       <div className="flex-1 flex flex-col min-w-0 relative z-10">
-        <HudOverlay />
-        <ProactiveCenter />
+        <header className="mira-chat-toolbar">
+          <HudOverlay />
+          <ProactiveCenter />
+        </header>
 
         <div ref={workspaceSplitRef} className={`flex-1 min-h-0 flex ${showWorkspace ? 'desktop-workspace-split' : 'flex-col'}`}>
           {showWorkspace && <DesktopWorkspace style={{ flex: `0 0 ${workspacePercent}%` }} onExitWorkspace={() => setShowWorkspace(false)} />}

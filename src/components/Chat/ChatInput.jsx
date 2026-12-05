@@ -349,10 +349,10 @@ export default function ChatInput({
 
   const toolStrip = [
     { id: 'web', icon: Globe, title: 'Web search', active: webSearch, onClick: onToggleWebSearch },
-    { id: 'canvas', icon: Code2, title: 'Canvas', active: activePanel === 'canvas', onClick: () => onTogglePanel('canvas') },
-    { id: 'tasks', icon: Zap, title: 'Tasks', active: activePanel === 'tasks', onClick: () => onTogglePanel('tasks') },
-    { id: 'tools', icon: Wrench, title: 'Tools', active: activePanel === 'tools', onClick: () => onTogglePanel('tools') },
-    { id: 'prompts', icon: BookMarked, title: 'Prompts', active: activePanel === 'prompts', onClick: () => onTogglePanel('prompts') },
+    { id: 'canvas', icon: Code2, title: 'Canvas', active: activePanel === 'canvas', onClick: (event) => onTogglePanel('canvas', event.currentTarget) },
+    { id: 'tasks', icon: Zap, title: 'Tasks', active: activePanel === 'tasks', onClick: (event) => onTogglePanel('tasks', event.currentTarget) },
+    { id: 'tools', icon: Wrench, title: 'Tools', active: activePanel === 'tools', onClick: (event) => onTogglePanel('tools', event.currentTarget) },
+    { id: 'prompts', icon: BookMarked, title: 'Prompts', active: activePanel === 'prompts', onClick: (event) => onTogglePanel('prompts', event.currentTarget) },
   ];
 
   const hasShare = messages?.length > 0;
@@ -468,6 +468,10 @@ export default function ChatInput({
                   type="button"
                   onClick={onClick}
                   className="hud-tool"
+                  aria-label={title}
+                  aria-controls={id !== 'web' && active ? 'mira-chat-detail' : undefined}
+                  aria-expanded={id !== 'web' ? Boolean(active) : undefined}
+                  aria-pressed={id === 'web' ? Boolean(active) : undefined}
                   data-active={active || undefined}
                   title={title}
                 >

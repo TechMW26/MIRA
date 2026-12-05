@@ -29,6 +29,7 @@ export function buildChatDisplayMessages({
   const lastMessage = timeline[timeline.length - 1];
 
   if (lastMessage?.role === 'assistant') {
+    if (lastMessage.streamCompletedAt && lastMessage.isStreaming === false) return timeline;
     return [
       ...timeline.slice(0, -1),
       {

@@ -1628,9 +1628,8 @@ body.mira-hud-active {
 }
 
 .app-shell {
-  min-height: 100vh;
-  min-height: 100svh;
-  height: 100dvh;
+  height: 100vh;
+  height: var(--mira-visible-height, 100dvh);
 }
 
 /* (scanlines and corner radials intentionally removed — the chrome reads
@@ -3730,3 +3729,95 @@ body.desktop-companion-mode #root {
 .mira-scheduled-original { margin-block: 6px 12px; font-size: 12px; color: var(--text-secondary); }
 .mira-scheduled-original summary { cursor: pointer; }
 .mira-scheduled-original p { white-space: pre-wrap; overflow-wrap: anywhere; margin-block: 5px; }
+
+/* Navigation, conversation and details occupy separate regions of the chat. */
+.mira-chat-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  flex: none;
+  padding: max(2px, env(safe-area-inset-top)) max(8px, env(safe-area-inset-right)) 2px max(4px, env(safe-area-inset-left));
+}
+.mira-chat-toolbar > .sidebar-mobile-trigger,
+.mira-chat-toolbar > .desktop-workspace-trigger,
+.mira-chat-toolbar > .mira-activity-trigger { position: static; min-height: 40px; }
+.mira-chat-toolbar > .sidebar-mobile-trigger { width: 44px; margin-right: auto; }
+.mira-chat-toolbar + .desktop-workspace-split { padding-top: 0; }
+.mira-chat-layout { isolation: isolate; }
+.mira-chat-column { isolation: isolate; }
+.mira-chat-history > .hud-scroll-area { overscroll-behavior: contain; overflow-anchor: none; }
+.mira-chat-column > .hud-composer-dock {
+  position: relative;
+  flex: none;
+  max-height: 55%;
+  overflow-y: auto;
+  padding-top: 4px;
+  padding-inline: clamp(8px, 2vw, 28px);
+}
+.mira-chat-column .composer-mobile-shell { width: 100%; min-width: 0; }
+.mira-chat-detail {
+  display: flex;
+  flex: 0 0 auto;
+  width: min(var(--panel-width), 45%);
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--bg-primary);
+  overscroll-behavior: contain;
+}
+.mira-detail-content { overflow-wrap: anywhere; }
+.mira-detail-content button[aria-label^="Close"] { min-width: 32px; min-height: 32px; display: inline-grid; place-items: center; }
+.mira-chat-options:focus-visible { opacity: 1; }
+@media (hover: none) { .mira-chat-options { opacity: 1; } }
+@media (max-width: 1099px), (hover: none), (pointer: coarse) {
+  .mira-activity-alert { display: none; }
+  .mira-schedule-toast {
+    bottom: calc(var(--mira-composer-height, 0px) + max(6px, env(safe-area-inset-bottom)));
+    max-height: 25dvh;
+    overflow: auto;
+    padding: 8px 12px;
+  }
+  .mira-schedule-toast p { -webkit-line-clamp: 1; }
+}
+@media (max-width: 759px) and (min-height: 521px), (max-width: 539px) {
+  .mira-chat-layout { flex-direction: column; }
+  .mira-chat-detail { order: -1; width: 100%; flex-basis: min(38%, 340px); border-bottom: 1px solid var(--border); }
+  .mira-detail-resizer { display: none; }
+  .mira-chat-column .hud-tool-strip { overflow-x: auto; min-width: 0; }
+  .mira-chat-column .hud-tool { flex-shrink: 0; }
+}
+@media (max-width: 640px) {
+  .mira-sidebar { width: min(320px, calc(100% - 28px)); right: auto !important; }
+}
+
+.desktop-chat-pane { container-type: inline-size; }
+@container (max-width: 759px) {
+  .mira-chat-layout { flex-direction: column; }
+  .mira-chat-detail { order: -1; width: 100%; flex-basis: min(38%, 340px); border-bottom: 1px solid var(--border); }
+  .mira-detail-resizer { display: none; }
+}
+
+
+@media (max-height: 520px) {
+  .mira-sidebar-panel { display: block; overflow-y: auto; overscroll-behavior: contain; }
+  .mira-sidebar-history { overflow: visible; }
+}
+@media (max-width: 1099px), (hover: none), (pointer: coarse) {
+  .mira-project-invite { bottom: calc(var(--mira-composer-height, 0px) + max(6px, env(safe-area-inset-bottom))); max-height: 30dvh; overflow: auto; }
+}
+
+
+@media (max-width: 539px) and (max-height: 520px) {
+  .mira-chat-column > .hud-composer-dock { max-height: 76%; }
+  .mira-chat-detail[aria-label=tasks] .mira-detail-content { overflow-y: auto; }
+  .mira-chat-detail[aria-label=tasks] .mira-detail-content > div { height: auto; min-height: 100%; }
+  .mira-chat-detail[aria-label=tasks] .mira-detail-content > div > .overflow-y-auto { flex: none; overflow: visible; }
+  .mira-chat-detail[aria-label=tasks] .mira-detail-content > div > :first-child { position: sticky; top: 0; z-index: 1; }
+}
+
+
+@media (max-height: 520px) {
+  .mira-chat-history .mira-message-stack { padding-top: 12px; gap: 12px; }
+  .mira-chat-history .mira-identity-layer.is-expanded { display: none; }
+}

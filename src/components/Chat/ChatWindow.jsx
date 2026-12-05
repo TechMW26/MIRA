@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useMemo, useCallback } from 'react';
+import { useState, useEffect, useLayoutEffect, useRef, useMemo, useCallback } from 'react';
 import { useChatContext } from '../../contexts/ChatContext';
 import useChat from '../../hooks/useChat';
 import useUserProfile from '../../hooks/useUserProfile';
@@ -46,6 +46,7 @@ import {
   shouldShowMiraWelcome,
 } from '../../services/miraIdentity';
 
+const AUTOMATIC_DETAIL_MEDIA = '(min-width: 1100px) and (hover: hover) and (pointer: fine)';
 const FONT_SIZE_MAP = { small: '13px', medium: '14px', large: '16px' };
 function getStoredFontSize() {
   try { return FONT_SIZE_MAP[JSON.parse(localStorage.getItem('mira_preferences') || '{}').fontSize] || '14px'; }
@@ -59,19 +60,6 @@ function RightPanel({ id, defaultWidth, minWidth = 280, maxWidth = 900, workspac
     return stored && stored >= minWidth && stored <= maxWidth ? stored : defaultWidth;
   });
   const [resizing, setResizing] = useState(false);
-  const [isNarrowViewport, setIsNarrowViewport] = useState(() => (
-    typeof window !== 'undefined' ? window.matchMedia('(max-width: 1023px)').matches : false
-  ));
-
-  useEffect(() => {
-    if (typeof window === 'undefined') return undefined;
-    const media = window.matchMedia('(max-width: 1023px)');
-    const onChange = () => setIsNarrowViewport(media.matches);
-    onChange();
-    media.addEventListener?.('change', onChange);
-    return () => media.removeEventListener?.('change', onChange);
-  }, []);
-
   useEffect(() => {
     localStorage.setItem(storageKey, String(width));
   }, [storageKey, width]);
@@ -79,7 +67,7 @@ function RightPanel({ id, defaultWidth, minWidth = 280, maxWidth = 900, workspac
   useEffect(() => {
     if (!onClose) return undefined;
     const onKeyDown = (event) => {
-      if (event.key === 'Escape') onClose();
+      if (event.key === 'Escape' && !event.defaultPrevented && !document.querySelector('.mira-activity-panel, .mira-sidebar.open')) onClose();
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
@@ -112,6 +100,7 @@ function RightPanel({ id, defaultWidth, minWidth = 280, maxWidth = 900, workspac
   if (workspaceMode) {
     return (
       <div
+        id="mira-chat-detail" role="complementary" aria-label={id}
         className="absolute z-[60] flex animate-fade-in desktop-right-panel desktop-right-panel-pip"
         style={{ width: `min(calc(100% - 28px), ${width + 14}px)` }}
       >
@@ -131,34 +120,22 @@ function RightPanel({ id, defaultWidth, minWidth = 280, maxWidth = 900, workspac
     );
   }
 
-  if (isNarrowViewport) {
-    return (
-      <div className="fixed inset-0 z-50 flex animate-fade-in">
-        <div className="w-full h-full overflow-hidden glass-strong" style={{ borderLeft: '1px solid var(--hud-cyan-dim)' }}>
-          {children}
-        </div>
-      </div>
-    );
-  }
-
   return (
-    <div
-      className="fixed top-0 right-0 bottom-0 z-50 flex animate-fade-in"
-      style={{ width: width + 14 }}
-    >
+    <aside id="mira-chat-detail" aria-label={id} className="mira-chat-detail"
+      style={{ '--panel-width': `${width + 14}px` }}>
       <div
         onMouseDown={onHandleMouseDown}
-        className="w-1 mr-2 my-2 rounded-full cursor-col-resize flex-shrink-0 transition-all"
+        className="mira-detail-resizer w-1 mr-2 my-2 rounded-full cursor-col-resize flex-shrink-0 transition-all"
         style={{
           background: resizing ? 'var(--accent)' : 'var(--border)',
           opacity: resizing ? 1 : 0.5,
         }}
         title="Drag to resize"
       />
-      <div className="flex-1 min-w-0 h-full overflow-hidden glass-strong" style={{ borderLeft: '1px solid var(--hud-cyan-dim)' }}>
+      <div className="mira-detail-content flex-1 min-w-0 min-h-0 overflow-hidden" style={{ borderLeft: '1px solid var(--hud-cyan-dim)' }}>
         {children}
       </div>
-    </div>
+    </aside>
   );
 }
 
@@ -188,20 +165,53 @@ export default function ChatWindow({ onMiraExpressionChange, compact = false }) 
   useEffect(() => { if (['en', 'hi'].includes(userProfile.preferences?.voiceLanguage)) voiceLanguageRef.current = userProfile.preferences.voiceLanguage; }, [userProfile.preferences?.voiceLanguage]);
 
   const [webSearch, setWebSearch] = useState(false);
-  const [panel, setPanel] = useState(null); // 'canvas' | 'tasks' | 'tools' | 'prompts'
+  const [selection, setPanel] = useState(null);
+  const [autoShowDetails, setAutoShowDetails] = useState(() => window.matchMedia(AUTOMATIC_DETAIL_MEDIA).matches);
+  const panel = selection === 'automatic-tasks' ? (autoShowDetails && !showWorkspace && !compact ? 'tasks' : null) : selection;
+  const panelTriggerRef = useRef(null);
+  const layoutRef = useRef(null);
+  const [workspacePip, setWorkspacePip] = useState(false);
+  useEffect(() => {
+    const layout = layoutRef.current;
+    if (!showWorkspace || !autoShowDetails || !layout) {
+      setWorkspacePip(false);
+      return;
+    }
+    const measure = () => setWorkspacePip(layout.clientWidth >= 680 && layout.clientHeight >= 520);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(layout);
+    return () => observer.disconnect();
+  }, [showWorkspace, autoShowDetails]);
+  useEffect(() => {
+    const media = window.matchMedia(AUTOMATIC_DETAIL_MEDIA);
+    const sync = () => {
+      setAutoShowDetails(media.matches);
+      if (!media.matches) setPanel(current => current === 'automatic-tasks' ? null : current);
+    };
+    sync();
+    media.addEventListener('change', sync);
+    return () => media.removeEventListener('change', sync);
+  }, []);
+  useEffect(() => {
+    if (selection && selection !== 'automatic-tasks') {
+      document.getElementById('mira-chat-detail')?.querySelector('button[aria-label^="Close"]')?.focus({ preventScroll: true });
+    }
+  }, [selection]);
   const [showShare, setShowShare] = useState(false);
   const [chatFontSize, setChatFontSize] = useState(getStoredFontSize);
   const [iconAttractor, setIconAttractor] = useState(null);
   const [promptQueue, setPromptQueue] = useState([]);
   const [sharedPromptQueue, setSharedPromptQueue] = useState([]);
   const [activeConversationRun, setActiveConversationRun] = useState(null);
-  const [composerHeight, setComposerHeight] = useState(176);
   const [voiceScreenOpen, setVoiceScreenOpen] = useState(false);
   const [voiceTranscript, setVoiceTranscript] = useState('');
   const [voiceResponse, setVoiceResponse] = useState('');
   const [voiceDelivery, setVoiceDelivery] = useState('');
   const scrollAreaRef = useRef(null);
+  const messageStackRef = useRef(null);
   const autoScrollRef = useRef(true);
+  const lastScrollTopRef = useRef(0);
   const queueDrainRef = useRef(false);
   const previousConversationRef = useRef(currentConversationId);
   const autoOpenedWorkflowRef = useRef(null);
@@ -216,7 +226,6 @@ export default function ChatWindow({ onMiraExpressionChange, compact = false }) 
       thinkingContent,
     });
   }, [messages, streamingContent, thinkingContent, isGenerating]);
-  const latestVisibleContent = displayMessages[displayMessages.length - 1]?.content || '';
   const latestUserMessage = useMemo(
     () => [...displayMessages].reverse().find((message) => message.role === 'user') || null,
     [displayMessages],
@@ -225,21 +234,37 @@ export default function ChatWindow({ onMiraExpressionChange, compact = false }) 
   const handleScroll = useCallback(() => {
     const el = scrollAreaRef.current;
     if (!el) return;
-    autoScrollRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 120;
+    if (el.scrollHeight - el.scrollTop - el.clientHeight < 24) autoScrollRef.current = true;
+    else if (el.scrollTop < lastScrollTopRef.current) autoScrollRef.current = false;
+    lastScrollTopRef.current = el.scrollTop;
   }, []);
 
-  useEffect(() => {
-    if (!autoScrollRef.current) return undefined;
-    const frame = requestAnimationFrame(() => {
-      const el = scrollAreaRef.current;
-      if (el) el.scrollTop = el.scrollHeight;
-    });
-    return () => cancelAnimationFrame(frame);
-  }, [composerHeight, displayMessages.length, latestVisibleContent, streamingContent, thinkingContent]);
+  useLayoutEffect(() => {
+    const scroller = scrollAreaRef.current;
+    const stack = messageStackRef.current;
+    if (!scroller || !stack) return;
+    autoScrollRef.current = true;
+    function followLatest() {
+      if (!autoScrollRef.current) return;
+      scroller.scrollTop = scroller.scrollHeight;
+      lastScrollTopRef.current = scroller.scrollTop;
+    }
+    followLatest();
+    // Media, workflow progress, font changes and the software keyboard can
+    // change the visible transcript without changing a message's text.
+    const observer = new ResizeObserver(followLatest);
+    observer.observe(scroller);
+    observer.observe(stack);
+    return () => observer.disconnect();
+  }, [currentConversationId]);
 
   const handleComposerHeightChange = useCallback((height) => {
-    setComposerHeight((current) => (Math.abs(current - height) > 1 ? height : current));
-  }, []);
+    if (!compact) document.documentElement.style.setProperty('--mira-composer-height', `${height}px`);
+  }, [compact]);
+
+  useEffect(() => () => {
+    if (!compact) document.documentElement.style.removeProperty('--mira-composer-height');
+  }, [compact]);
 
   useEffect(() => {
     const handler = () => setChatFontSize(getStoredFontSize());
@@ -248,6 +273,7 @@ export default function ChatWindow({ onMiraExpressionChange, compact = false }) 
   }, []);
 
   const sendToChat = useCallback((content, attachments, ws, options = {}) => {
+    autoScrollRef.current = true;
     return sendMessage(content, attachments, ws, options);
   }, [sendMessage]);
 
@@ -448,6 +474,8 @@ export default function ChatWindow({ onMiraExpressionChange, compact = false }) 
     const previousConversationId = previousConversationRef.current;
     if (previousConversationId && previousConversationId !== currentConversationId) {
       setPromptQueue([]);
+      setPanel(null);
+      panelTriggerRef.current = null;
       queueDrainRef.current = false;
     }
     previousConversationRef.current = currentConversationId;
@@ -458,14 +486,22 @@ export default function ChatWindow({ onMiraExpressionChange, compact = false }) 
     sendToChat(prompt, [], false);
   }, [sendToChat]);
 
-  const togglePanel = (name) => setPanel(p => p === name ? null : name);
+  const togglePanel = (name, trigger) => {
+    panelTriggerRef.current = trigger;
+    setPanel(panel === name ? null : name);
+  };
+  const closePanel = useCallback(() => {
+    setPanel(null);
+    panelTriggerRef.current?.focus({ preventScroll: true });
+    panelTriggerRef.current = null;
+  }, []);
 
   useEffect(() => {
     if (!taskWorkflow?.id || taskWorkflow.status !== 'running') return;
     if (autoOpenedWorkflowRef.current === taskWorkflow.id) return;
     autoOpenedWorkflowRef.current = taskWorkflow.id;
-    setPanel('tasks');
-  }, [taskWorkflow?.id, taskWorkflow?.status]);
+    if (autoShowDetails && !showWorkspace && !compact) setPanel(current => current || 'automatic-tasks');
+  }, [taskWorkflow?.id, taskWorkflow?.status, autoShowDetails, showWorkspace, compact]);
 
   // A realtime subscription briefly clears the message array while a routed
   // conversation hydrates. Keep the identity in chat mode for that session so
@@ -495,27 +531,7 @@ export default function ChatWindow({ onMiraExpressionChange, compact = false }) 
   }, [miraExpression, onMiraExpressionChange]);
 
   return (
-    <div className={`flex-1 flex min-h-0 relative ${compact ? 'desktop-companion-chat' : ''}`}>
-      {/* Particle background — always rendered, scattered when messages appear */}
-      {!showWorkspace && !compact && (
-        <div className="absolute inset-0 overflow-hidden pointer-events-none z-0">
-          <ParticleGlobe
-            iconAttractor={iconAttractor}
-            hasMessages={messages.length > 0}
-            thinking={isGenerating || isSearching || taskWorkflow?.status === 'running'}
-            speaking={voice.status === 'speaking'}
-          />
-        </div>
-      )}
-      {!showWorkspace && !compact && (
-        <MiraBloub
-          expression={miraExpression}
-          activity={miraActivity}
-          expanded={!showingWelcome}
-          variant="ambient"
-        />
-      )}
-
+    <div ref={layoutRef} className={`mira-chat-layout flex-1 flex min-w-0 min-h-0 relative ${compact ? 'desktop-companion-chat' : ''}`}>
       {showShare && <ShareModal messages={messages} title={messages[0]?.content?.slice(0, 50)} onClose={() => setShowShare(false)} />}
 
       {voiceScreenOpen && (
@@ -530,44 +546,64 @@ export default function ChatWindow({ onMiraExpressionChange, compact = false }) 
         />
       )}
 
-      <div className="flex flex-col flex-1 min-w-0 min-h-0 relative z-10">
-        <div ref={scrollAreaRef} onScroll={handleScroll} className="flex-1 overflow-y-auto overflow-x-hidden hud-scroll-area" style={{ fontSize: chatFontSize }}>
-          <div
-            className={`max-w-4xl mx-auto flex flex-col ${compact ? 'desktop-companion-message-stack' : ''} ${showingWelcome ? 'justify-center pt-24' : 'justify-end pt-44'} min-h-full gap-6 px-4 w-full min-w-0`}
-            style={{ paddingBottom: `${Math.max(216, composerHeight + 40)}px` }}
-          >
-            {showingWelcome && compact ? (
-              <div className="desktop-companion-empty">
-                <strong>Mini chat</strong>
-                <span>Ask MIRA anything, or open the full app for your workspace.</span>
-              </div>
-            ) : showingWelcome && showWorkspace ? (
-              <div className="desktop-workspace-chat-empty">
-                <strong>Workspace assistant</strong>
-                <span>Open a folder, then ask MIRA to inspect, edit, or test the project.</span>
-              </div>
-            ) : showingWelcome ? (
-              <WelcomeScreen
-                onSend={(p, atts = []) => sendToChat(p, atts, webSearch)}
-                onIconHover={setIconAttractor}
+      <div className="mira-chat-column flex flex-col flex-1 min-w-0 min-h-0 relative">
+        <div className="mira-chat-history relative flex min-h-0 flex-1">
+          {/* Particle background — always rendered, scattered when messages appear */}
+          {!showWorkspace && !compact && (
+            <div className="absolute inset-0 overflow-hidden pointer-events-none z-0">
+              <ParticleGlobe
+                iconAttractor={iconAttractor}
+                hasMessages={messages.length > 0}
+                thinking={isGenerating || isSearching || taskWorkflow?.status === 'running'}
+                speaking={voice.status === 'speaking'}
               />
-            ) : (
-              displayMessages.map((msg, i) => (
-                <MessageBubble
-                  key={msg.id || i}
-                  message={msg}
-                  isLast={i === displayMessages.length - 1}
-                  onRetry={retryMessage}
-                  onEdit={editMessage}
-                  onLoadReferenceMedia={loadReferenceMedia}
-                  webSearch={webSearch}
-                  isGenerating={isGenerating}
-                  isSearching={isSearching}
-                  taskWorkflow={isGenerating && i === displayMessages.length - 1 ? taskWorkflow : null}
-                  userProfile={userProfile}
+            </div>
+          )}
+          {!showWorkspace && !compact && (
+            <MiraBloub
+              expression={miraExpression}
+              activity={miraActivity}
+              expanded={!showingWelcome}
+              variant="ambient"
+            />
+          )}
+          <div ref={scrollAreaRef} onScroll={handleScroll} className="z-10 min-h-0 flex-1 overflow-y-auto overflow-x-hidden hud-scroll-area" style={{ fontSize: chatFontSize }}>
+            <div ref={messageStackRef}
+              className={`mira-message-stack max-w-4xl mx-auto flex flex-col pb-4 ${compact ? 'desktop-companion-message-stack' : ''} ${showingWelcome ? 'justify-center pt-24' : 'justify-end pt-44'} min-h-full gap-6 px-4 w-full min-w-0`}
+            >
+              {showingWelcome && compact ? (
+                <div className="desktop-companion-empty">
+                  <strong>Mini chat</strong>
+                  <span>Ask MIRA anything, or open the full app for your workspace.</span>
+                </div>
+              ) : showingWelcome && showWorkspace ? (
+                <div className="desktop-workspace-chat-empty">
+                  <strong>Workspace assistant</strong>
+                  <span>Open a folder, then ask MIRA to inspect, edit, or test the project.</span>
+                </div>
+              ) : showingWelcome ? (
+                <WelcomeScreen
+                  onSend={(p, atts = []) => sendToChat(p, atts, webSearch)}
+                  onIconHover={setIconAttractor}
                 />
-              ))
-            )}
+              ) : (
+                displayMessages.map((msg, i) => (
+                  <MessageBubble
+                    key={msg.id || i}
+                    message={msg}
+                    isLast={i === displayMessages.length - 1}
+                    onRetry={retryMessage}
+                    onEdit={editMessage}
+                    onLoadReferenceMedia={loadReferenceMedia}
+                    webSearch={webSearch}
+                    isGenerating={isGenerating}
+                    isSearching={isSearching}
+                    taskWorkflow={isGenerating && i === displayMessages.length - 1 ? taskWorkflow : null}
+                    userProfile={userProfile}
+                  />
+                ))
+              )}
+            </div>
           </div>
         </div>
 
@@ -602,24 +638,24 @@ export default function ChatWindow({ onMiraExpressionChange, compact = false }) 
       </div>
 
       {panel === 'canvas' && (
-        <RightPanel id="canvas" defaultWidth={480} minWidth={320} maxWidth={1000} workspaceMode={showWorkspace} onClose={() => setPanel(null)}>
-          <CanvasPanel messages={displayMessages} onClose={() => setPanel(null)} onRequestCanvas={requestCanvas} />
+        <RightPanel id="canvas" defaultWidth={480} minWidth={320} maxWidth={1000} workspaceMode={showWorkspace && workspacePip} onClose={closePanel}>
+          <CanvasPanel messages={displayMessages} onClose={closePanel} onRequestCanvas={requestCanvas} />
         </RightPanel>
       )}
       {panel === 'tasks' && (
-        <RightPanel id="tasks" defaultWidth={360} minWidth={280} maxWidth={720} workspaceMode={showWorkspace} onClose={() => setPanel(null)}>
+        <RightPanel id="tasks" defaultWidth={360} minWidth={280} maxWidth={720} workspaceMode={showWorkspace && workspacePip} onClose={closePanel}>
           <TaskRunner
             workflow={taskWorkflow}
             onStop={stopGenerating}
             onClearWorkflow={clearTaskWorkflow}
             busy={isGenerating || isStartingChat || Boolean(remoteRun)}
             onStart={(goal) => sendToChat(goal, [], webSearch, { taskRequested: true })}
-            onClose={() => setPanel(null)}
+            onClose={closePanel}
           />
         </RightPanel>
       )}
       {panel === 'tools' && (
-        <RightPanel id="tools" defaultWidth={320} minWidth={260} maxWidth={620} workspaceMode={showWorkspace} onClose={() => setPanel(null)}>
+        <RightPanel id="tools" defaultWidth={320} minWidth={260} maxWidth={620} workspaceMode={showWorkspace && workspacePip} onClose={closePanel}>
           <ToolsPanel
             onPublish={(toolName, result) => {
               setPanel(null);
@@ -628,13 +664,13 @@ export default function ChatWindow({ onMiraExpressionChange, compact = false }) 
                 promptContent: prompt,
               });
             }}
-            onClose={() => setPanel(null)}
+            onClose={closePanel}
           />
         </RightPanel>
       )}
       {panel === 'prompts' && (
-        <RightPanel id="prompts" defaultWidth={340} minWidth={280} maxWidth={680} workspaceMode={showWorkspace} onClose={() => setPanel(null)}>
-          <PromptLibrary onUsePrompt={(p) => { sendToChat(p, [], webSearch); setPanel(null); }} onClose={() => setPanel(null)} />
+        <RightPanel id="prompts" defaultWidth={340} minWidth={280} maxWidth={680} workspaceMode={showWorkspace && workspacePip} onClose={closePanel}>
+          <PromptLibrary onUsePrompt={(p) => { sendToChat(p, [], webSearch); setPanel(null); }} onClose={closePanel} />
         </RightPanel>
       )}
     </div>

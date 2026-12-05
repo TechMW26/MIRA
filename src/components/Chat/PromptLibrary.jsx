@@ -79,7 +79,7 @@ export default function PromptLibrary({ onUsePrompt, onClose }) {
         <div className="flex items-center gap-2 px-3 py-2 flex-shrink-0" style={{ borderBottom: '1px solid var(--border)', background: 'var(--bg-secondary)' }}>
           <BookMarked size={13} style={{ color: 'var(--accent)' }} />
           <span className="text-xs font-semibold flex-1" style={{ color: 'var(--text-primary)' }}>Prompt Library</span>
-          <button onClick={onClose} className="p-1 rounded hover:opacity-70"><X size={13} style={{ color: 'var(--text-tertiary)' }} /></button>
+          <button aria-label="Close prompts" onClick={onClose} className="p-1 rounded hover:opacity-70"><X size={13} style={{ color: 'var(--text-tertiary)' }} /></button>
         </div>
 
         <div className="flex gap-1 p-2 flex-shrink-0" style={{ borderBottom: '1px solid var(--border)' }}>

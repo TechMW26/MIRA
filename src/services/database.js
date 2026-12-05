@@ -15,9 +15,10 @@ import {
 } from 'firebase/database';
 import { buildProjectContextTurn } from './projectContext.js';
 import { orderMessages } from './messageOrder.js';
+import { createReplyDelivery, commitTerminalReply } from './replyDelivery.js';
 import { conversationDeletionUpdates, evictDeletedConversation } from './conversationDeletion.js';
 import { fetchFirebaseSnapshot, writeFirebaseValue } from './firebaseRest.js';
-import { protectWorkplaceMessage, openWorkplaceMessages } from './workplacePrivacy.js';
+import { protectWorkplaceMessage, openWorkplaceMessages, isWorkplaceChat } from './workplacePrivacy.js';
 
 const PROJECT_RUN_LEASE_MS = 6 * 60 * 1000;
 const deletedConversationIds = new Set();
@@ -28,6 +29,55 @@ const restSnapshot = (path) => fetchFirebaseSnapshot(DATABASE_URL, path);
 const restPut = (path, value) => writeFirebaseValue(DATABASE_URL, path, value, { method: 'PUT' });
 const restPatch = (path, value) => writeFirebaseValue(DATABASE_URL, path, value, { method: 'PATCH' });
 const restDelete = (path) => writeFirebaseValue(DATABASE_URL, path, null, { method: 'DELETE' });
+
+const activeReplyOwner = () => readRememberedUser()?.uid;
+const replyStore = {
+  currentUser: activeReplyOwner,
+  read: (convId, id) => fetchFirebaseSnapshot(DATABASE_URL, `messages/${convId}/${id}`, { withEtag: true }),
+  put: (convId, id, value, ifMatch) => writeFirebaseValue(DATABASE_URL, `messages/${convId}/${id}`, value, { ifMatch }),
+  protect: (convId, value, id, privateChat) => {
+    if (privateChat && !isWorkplaceChat(convId)) throw new Error('Private connection unavailable.');
+    return protectWorkplaceMessage(convId, value, undefined, id);
+  },
+};
+const replyDelivery = createReplyDelivery({
+  storage: () => globalThis.localStorage,
+  currentUser: activeReplyOwner,
+  save: entry => commitTerminalReply(entry, replyStore),
+  onSaved: ({ uid, conversationId, privateChat, message }) => {
+    if (privateChat || isWorkplaceChat(conversationId) || activeReplyOwner() !== uid) return;
+    const key = `mira-messages-${uid}-${conversationId}`;
+    const cached = readSubscriptionCache(key);
+    const saved = cached.find(row => row.id === message.id);
+    if (saved?.privateTalio || saved?.streamCompletedAt >= message.streamCompletedAt) return;
+    writeSubscriptionCache(key, orderMessages([...cached.filter(row => row.id !== message.id), message]).slice(-60));
+  },
+  onDiscard: ({ uid, conversationId, message }) => {
+    const key = `mira-messages-${uid}-${conversationId}`;
+    const cached = readSubscriptionCache(key);
+    writeSubscriptionCache(key, cached.filter(row => row.id !== message.id
+      || (row.streamCompletedAt || 0) > message.streamCompletedAt));
+    globalThis.window?.dispatchEvent(new CustomEvent('mira:reply-discarded', { detail: { uid, conversationId, id: message.id } }));
+  },
+});
+
+export function queueTerminalReply(uid, convId, message) {
+  if (deletedConversationIds.has(convId)) return;
+  replyDelivery.enqueue(uid, convId, message, { privateChat: isWorkplaceChat(convId) });
+}
+
+export function resumeReplyDelivery(uid) {
+  if (!uid) return () => {};
+  const retry = () => replyDelivery.retry(uid);
+  retry();
+  const timer = setInterval(retry, 15_000);
+  globalThis.window?.addEventListener('online', retry);
+  return () => {
+    clearInterval(timer);
+    globalThis.window?.removeEventListener('online', retry);
+    replyDelivery.clearMemory();
+  };
+}
 
 function readSubscriptionCache(key) {
   try {
@@ -194,6 +244,7 @@ export async function deleteConversation(uid, convId, options = {}) {
   }
   await restPatch('', updates);
   deletedConversationIds.add(convId);
+  replyDelivery.forget(uid, convId);
   evictDeletedConversation(globalThis.localStorage, uid, convId);
   if (mediaItems.length > 0) {
       fetch('/api/media', {
@@ -226,6 +277,22 @@ export async function updateMessage(convId, msgId, data) {
   await restPatch(`messages/${convId}/${msgId}`, await protectWorkplaceMessage(convId, data, undefined, msgId));
 }
 
+export async function updateStreamingReply(uid, convId, id, timestamp, patch) {
+  if (deletedConversationIds.has(convId) || activeReplyOwner() !== uid) return;
+  const snapshot = await replyStore.read(convId, id);
+  const row = snapshot.val();
+  if (!snapshot.etag || !row?.isStreaming || row.role !== 'assistant' || row.timestamp !== timestamp
+      || (row.streamUpdatedAt || 0) > patch.streamUpdatedAt) return;
+  const value = await replyStore.protect(convId, patch, id, row.privateTalio);
+  if (deletedConversationIds.has(convId) || activeReplyOwner() !== uid) return;
+  // A delayed chunk cannot overwrite a finalized, deleted, or newer revision.
+  try {
+    await replyStore.put(convId, id, { ...row, ...value }, snapshot.etag);
+  } catch (error) {
+    if (error.status !== 412) throw error;
+  }
+}
+
 // Compare and set the saved answer so a slow publisher cannot resurrect a
 // deleted message or overwrite an edit from another tab.
 export async function saveCitedMedia(convId, msgId, expectedContent, media, sessionSignal) {
@@ -242,37 +309,42 @@ export async function saveCitedMedia(convId, msgId, expectedContent, media, sess
 
 export async function deleteMessage(convId, msgId) {
   await restDelete(`messages/${convId}/${msgId}`);
+  replyDelivery.forget(activeReplyOwner(), convId, msgId);
 }
 
-export function subscribeMessages(convId, callback) {
-  const cacheKey = `mira-messages-${convId}`;
+export function subscribeMessages(convId, callback, uid = activeReplyOwner()) {
+  const cacheKey = `mira-messages-${uid}-${convId}`;
   const cached = readSubscriptionCache(cacheKey);
+  const unwatch = replyDelivery.watch(uid, convId);
   let emission = 0, active = true, latest = cached;
-  const emit = async messages => {
+  const emit = async (messages, fromServer = false) => {
     const version = ++emission;
+    if (!active || !uid || activeReplyOwner() !== uid) return;
     // Ordinary conversations keep their existing synchronous hydration path.
-    if (!messages.some(message => message.privateTalio)) { if (active) callback(orderMessages(messages)); return; }
+    if (!messages.some(message => message.privateTalio)) { callback(replyDelivery.overlay(uid, convId, messages, { fromServer })); return; }
     const opened = await openWorkplaceMessages(convId, messages);
-    if (active && version === emission) callback(orderMessages(opened));
+    if (active && version === emission && activeReplyOwner() === uid) callback(replyDelivery.overlay(uid, convId, opened, { fromServer }));
   };
-  if (cached.length) emit(cached);
+  if (cached.length || replyDelivery.overlay(uid, convId, []).length) emit(cached);
   const msgRef = query(ref(db, `messages/${convId}`), orderByChild('timestamp'));
   const unsubscribe = resilientOnValue(msgRef, (snap) => {
+    if (!active || !uid || activeReplyOwner() !== uid) return;
     const msgs = [];
     snap.forEach((child) => {
       msgs.push({ id: child.key, ...child.val() });
     });
     const ordered = orderMessages(msgs);
-    const cacheable = ordered.slice(-60).map((message) => ({
+    // Cache the reconciled transcript. An old response arriving just before
+    // a reload must not replace the completed text on disk, either.
+    const cacheable = replyDelivery.overlay(uid, convId, ordered).slice(-60).map((message) => ({
       ...message,
-      content: String(message?.content || '').slice(0, 30_000),
       attachments: Array.isArray(message?.attachments)
         ? message.attachments.map(({ base64: _base64, parsedText: _parsedText, ...attachment }) => attachment)
         : message?.attachments,
     }));
     writeSubscriptionCache(cacheKey, cacheable);
     latest = ordered;
-    emit(ordered);
+    emit(ordered, true);
   }, 'Message', `messages/${convId}`, 700);
   const loadingScheduled = new Set();
   // A chat can have a working HTTP connection while its Firebase listener is reconnecting.
@@ -292,10 +364,20 @@ export function subscribeMessages(convId, callback) {
       }).catch(() => {}).finally(() => loadingScheduled.delete(id));
     }
   };
+  const refreshDiscarded = ({ detail }) => {
+    if (detail?.uid !== uid || detail.conversationId !== convId) return;
+    restSnapshot(`messages/${convId}/${detail.id}`).then(snapshot => {
+      if (!active || uid !== activeReplyOwner()) return;
+      const row = snapshot.val();
+      latest = orderMessages([...latest.filter(item => item.id !== detail.id), ...(row ? [{ ...row, id: detail.id }] : [])]);
+      emit(latest);
+    }).catch(() => {});
+  };
+  globalThis.window?.addEventListener('mira:reply-discarded', refreshDiscarded);
   globalThis.window?.addEventListener('mira:scheduled-replies', refreshScheduled);
   const refreshPrivate = () => emit(latest);
   globalThis.window?.addEventListener('mira:talio-link-changed', refreshPrivate);
-  return () => { active = false; emission++; unsubscribe(); globalThis.window?.removeEventListener('mira:scheduled-replies', refreshScheduled); globalThis.window?.removeEventListener('mira:talio-link-changed', refreshPrivate); };
+  return () => { active = false; emission++; unsubscribe(); unwatch(); globalThis.window?.removeEventListener('mira:reply-discarded', refreshDiscarded); globalThis.window?.removeEventListener('mira:scheduled-replies', refreshScheduled); globalThis.window?.removeEventListener('mira:talio-link-changed', refreshPrivate); };
 }
 
 // ── Shared project context ─────────────────────────────

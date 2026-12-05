@@ -12,7 +12,7 @@ export function clearWorkplaceMemory() { decoded.clear(); }
 // placeholder only. Partial streaming chunks are never sent there as plaintext.
 export async function protectWorkplaceMessage(conversationId, payload, request = talioRequest, messageId) {
   if (!isWorkplaceChat(conversationId)) return payload;
-  const safe = Object.fromEntries(['role', 'type', 'timestamp', 'isStreaming', 'streamStartedAt'].filter(key => payload[key] !== undefined).map(key => [key, payload[key]]));
+  const safe = Object.fromEntries(['role', 'type', 'timestamp', 'isStreaming', 'streamStartedAt', 'streamCompletedAt'].filter(key => payload[key] !== undefined).map(key => [key, payload[key]]));
   safe.content = PRIVATE_WORKPLACE_PLACEHOLDER;
   safe.privateTalio = true;
   if (payload.isStreaming === true) return { ...safe, talioSealed: null };
