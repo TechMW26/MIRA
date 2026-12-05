@@ -53,7 +53,7 @@ const ApplicationRouter = window.location.protocol === 'file:' ? HashRouter : Br
 
 ReactDOM.createRoot(document.getElementById('root')).render(
   <React.StrictMode>
-    <ApplicationRouter>
+    <ApplicationRouter useTransitions={false}>
       <AuthProvider>
         <ChatProvider>
           <App />

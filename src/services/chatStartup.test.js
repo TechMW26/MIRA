@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createChatSendGate, waitForConversationRoute } from './chatStartup.js';
+import { createChatSendGate, dispatchChatSend, waitForConversationRoute } from './chatStartup.js';
 
 test('admits only one ordinary send while chat startup is in flight', () => {
   const gate = createChatSendGate();
@@ -52,4 +52,51 @@ test('fails closed when the requested chat URL is never committed', async () => 
     ),
     /chat URL could not be prepared/i,
   );
+});
+
+const home = { managed: true, conversationId: null, projectId: null };
+const beta = { ...home, conversationId: 'beta' };
+
+test('submitting while the URL shows a new chat waits for its actual composer and never sends to the former chat', async () => {
+  const sent = [], waiting = [];
+  let composer = { uid: 'owner', route: beta, ready: true, send: () => sent.push('beta') };
+  const frames = [null, { uid: 'owner', route: home, ready: true, send: text => sent.push(text) }];
+  await dispatchChatSend(() => home, () => composer, ['new question'], {
+    wait: async () => { composer = frames.shift(); },
+    onWaitingChange: state => waiting.push(state),
+  });
+  assert.deepEqual(sent, ['new question']);
+  assert.deepEqual(waiting, [true, false]);
+});
+
+test('a cold existing chat waits for its own history and accepts a genuinely empty transcript', async () => {
+  for (const history of [[], ['previous Beta fact']]) {
+    let composer = { uid: 'owner', route: beta, ready: false, send: () => assert.fail('used stale history') };
+    const result = await dispatchChatSend(() => beta, () => composer, ['follow-up'], {
+      wait: async () => { composer = { ...composer, ready: true, send: text => [...history, text] }; },
+    });
+    assert.deepEqual(result, [...history, 'follow-up']);
+  }
+});
+
+test('a failed history load restores the prompt, and navigation or account changes cancel pending delivery', async () => {
+  for (const reason of ['timeout', 'navigation', 'account']) {
+    let address = beta, clock = 0;
+    const composer = { uid: 'owner', route: beta, ready: false, send: () => assert.fail('wrong destination') };
+    const result = await dispatchChatSend(() => address, () => composer, ['original prompt'], {
+      now: () => clock, timeoutMs: 30,
+      wait: async () => {
+        if (reason === 'navigation') address = home;
+        if (reason === 'account') composer.uid = 'another-user';
+        clock += 30;
+      },
+    });
+    assert.deepEqual(result, reason === 'timeout' ? { retryInput: true } : { cancelled: true });
+  }
+});
+
+test('stale edit and queued actions cannot write to a newly selected conversation', async () => {
+  const result = await dispatchChatSend(() => home, () => ({ route: home, ready: true, send: () => assert.fail() }),
+    ['old prompt', [], false, { expectedConversationId: 'beta' }]);
+  assert.deepEqual(result, { cancelled: true });
 });

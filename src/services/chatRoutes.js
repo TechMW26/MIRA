@@ -10,6 +10,19 @@ function cleanId(value = '') {
   return String(value || '').trim().slice(0, 240);
 }
 
+// Electron uses HashRouter for file URLs. The web client uses BrowserRouter.
+// Read the committed address even when React is still rendering the old chat.
+export function readBrowserChatRoute(location = window.location) {
+  if (location.protocol !== 'file:') return parseChatRoute(location.pathname, location.search);
+  const route = new URL(location.hash.slice(1) || '/', 'https://mira.invalid');
+  return parseChatRoute(route.pathname, route.search);
+}
+
+export function sameChatRoute(left, right) {
+  return Boolean(left?.managed && right?.managed && left.projectId === right.projectId
+    && left.conversationId === right.conversationId);
+}
+
 export function buildChatPath({ projectId = null, conversationId = null } = {}) {
   const project = cleanId(projectId);
   const conversation = cleanId(conversationId);

@@ -199,9 +199,14 @@ export default function ChatInput({
       setAttachmentNotice('The prompt queue is full. Remove one before adding another.');
       return;
     }
-    if (mode === 'queue') onQueue?.(input.trim(), attachments);
-    else if (mode === 'steer') onSteer?.(input.trim(), attachments);
-    else onSend(input.trim(), attachments);
+    const submitted = input.trim();
+    const send = mode === 'queue' ? onQueue : mode === 'steer' ? onSteer : onSend;
+    Promise.resolve(send?.(submitted, attachments)).then(result => {
+      if (!result?.retryInput) return;
+      setInput(current => [submitted, current].filter(Boolean).join('\n\n'));
+      setAttachments(current => [...attachments, ...current]);
+      setAttachmentNotice(result.notice || 'Chat history is still loading. Your message is ready to send again.');
+    });
     setInput('');
     setAttachments([]);
     setAttachmentNotice('');
@@ -509,7 +514,10 @@ export default function ChatInput({
               </div>
             )}
 
-            {queueMode && (
+            {isStartingChat && (
+              <p role="status" className="pt-2 text-xs" style={{ color: 'var(--text-secondary)' }}>Preparing your conversation…</p>
+            )}
+            {queueMode && !isStartingChat && (
               <p className="pt-2 text-[10px] tracking-wide" style={{ color: 'var(--text-tertiary)' }}>
                 {isGenerating
                   ? 'Enter queues · Command/Control + Enter steers now'

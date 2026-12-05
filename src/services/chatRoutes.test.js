@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildChatPath, parseChatRoute } from './chatRoutes.js';
+import { buildChatPath, parseChatRoute, readBrowserChatRoute } from './chatRoutes.js';
 
 test('builds stable paths for personal and project chats', () => {
   assert.equal(buildChatPath(), '/');
@@ -36,4 +36,10 @@ test('parses stable paths and legacy query links', () => {
 test('does not claim unrelated application routes', () => {
   assert.equal(parseChatRoute('/auth').managed, false);
   assert.equal(parseChatRoute('/space/shared').managed, false);
+});
+
+test('reads the actual web and desktop addresses before React finishes a navigation', () => {
+  assert.deepEqual(readBrowserChatRoute(new URL('https://mira.example/')), parseChatRoute('/'));
+  assert.deepEqual(readBrowserChatRoute(new URL('file:///Applications/MIRA/index.html#/project/a/chat/b')), parseChatRoute('/project/a/chat/b'));
+  assert.deepEqual(readBrowserChatRoute(new URL('file:///Applications/MIRA/index.html#/?p=a&c=b')), parseChatRoute('/', '?p=a&c=b'));
 });

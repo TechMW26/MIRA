@@ -21,6 +21,7 @@ import {
 } from '../../utils/promptQueue';
 import MessageBubble from './MessageBubble';
 import { buildChatDisplayMessages } from '../../services/chatDisplayMessages.js';
+import { readBrowserChatRoute, sameChatRoute } from '../../services/chatRoutes.js';
 import WelcomeScreen from './WelcomeScreen';
 import ParticleGlobe from './ParticleGlobe';
 import MiraBloub from './MiraBloub';
@@ -382,6 +383,9 @@ export default function ChatWindow({ onMiraExpressionChange, compact = false }) 
   const remoteRun = activeConversationRun?.author?.uid !== userProfile.uid ? activeConversationRun : null;
 
   const queuePrompt = useCallback((content, attachments, ws) => {
+    if (!sameChatRoute(readBrowserChatRoute(), { managed: true, projectId: activeProjectId, conversationId: currentConversationId })) {
+      return sendToChat(content, attachments, ws);
+    }
     const queued = createQueuedPrompt({
       content,
       attachments,
@@ -393,7 +397,7 @@ export default function ChatWindow({ onMiraExpressionChange, compact = false }) 
     }
     setPromptQueue((current) => enqueuePrompt(current, queued));
     return undefined;
-  }, [activeProjectId, currentConversationId, userProfile]);
+  }, [activeProjectId, currentConversationId, sendToChat, userProfile]);
 
   const steerPrompt = useCallback((content, attachments, ws) => (
     sendToChat(content, attachments, ws, { interruptExisting: true, steering: true })
@@ -419,11 +423,12 @@ export default function ChatWindow({ onMiraExpressionChange, compact = false }) 
     if (usingSharedQueue) {
       queueDrainRef.current = true;
       return Promise.resolve(sendToChat(queued.content, queued.attachments, queued.webSearch, {
+        expectedConversationId: currentConversationId,
         queueOnBusy: false,
         author: queued.author || userProfile,
         taskRequested: queued.taskRequested === true,
       })).then((result) => {
-        if (!result?.queued) return removeConversationPrompt(currentConversationId, promptId, userProfile.uid);
+        if (!result?.queued && !result?.cancelled && !result?.retryInput) return removeConversationPrompt(currentConversationId, promptId, userProfile.uid);
         return undefined;
       }).finally(() => {
         queueDrainRef.current = false;
@@ -432,6 +437,7 @@ export default function ChatWindow({ onMiraExpressionChange, compact = false }) 
     setPromptQueue((current) => removeQueuedPrompt(current, promptId));
     if (queued.conversationId && queued.conversationId !== currentConversationId) return;
     return sendToChat(queued.content, queued.attachments, queued.webSearch, {
+      expectedConversationId: currentConversationId,
       interruptExisting: isGenerating,
       steering: isGenerating,
     });
@@ -447,7 +453,7 @@ export default function ChatWindow({ onMiraExpressionChange, compact = false }) 
     if (next.conversationId && next.conversationId !== currentConversationId) return;
 
     queueDrainRef.current = true;
-    Promise.resolve(sendToChat(next.content, next.attachments, next.webSearch))
+    Promise.resolve(sendToChat(next.content, next.attachments, next.webSearch, { expectedConversationId: currentConversationId }))
       .finally(() => {
         queueDrainRef.current = false;
       });
@@ -459,11 +465,12 @@ export default function ChatWindow({ onMiraExpressionChange, compact = false }) 
     if (!next) return;
     queueDrainRef.current = true;
     Promise.resolve(sendToChat(next.content, next.attachments || [], next.webSearch, {
+      expectedConversationId: currentConversationId,
       queueOnBusy: false,
       author: next.author || userProfile,
       taskRequested: next.taskRequested === true,
     })).then((result) => {
-      if (!result?.queued) return removeConversationPrompt(currentConversationId, next.id, next.author?.uid || userProfile.uid);
+      if (!result?.queued && !result?.cancelled && !result?.retryInput) return removeConversationPrompt(currentConversationId, next.id, next.author?.uid || userProfile.uid);
       return undefined;
     }).finally(() => {
       queueDrainRef.current = false;

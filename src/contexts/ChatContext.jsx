@@ -1,7 +1,7 @@
 import { createContext, useContext, useState, useCallback, useEffect, useMemo, useRef } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { stopChatGeneration } from '../services/api';
-import { buildChatPath, parseChatRoute } from '../services/chatRoutes.js';
+import { buildChatPath, parseChatRoute, readBrowserChatRoute } from '../services/chatRoutes.js';
 import { waitForConversationRoute } from '../services/chatStartup.js';
 
 const ChatContext = createContext(null);
@@ -75,7 +75,7 @@ export function ChatProvider({ children }) {
     pendingConversationIdRef.current = id;
     setPendingConversationId(id);
     commitChatRoute(route);
-    await waitForConversationRoute(() => routeRef.current, route);
+    await waitForConversationRoute(readBrowserChatRoute, route);
     return id;
   }, [commitChatRoute]);
 

@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect, useCallback } from 'react';
+import { useState, useRef, useEffect, useLayoutEffect, useCallback } from 'react';
 import { sanitizeVoiceOutput } from '../services/voiceConversation.js';
 import { buildProactiveContext } from '../services/proactiveEvents.js';
 import { runToolOrchestration } from '../services/toolOrchestration.js';
@@ -141,7 +141,8 @@ import {
 } from '../services/conversationContext.js';
 import { resolveProjectConversationTarget } from '../services/projectChatRecovery.js';
 import { createThrottledRealtimeWriter } from '../services/realtimeSync.js';
-import { createChatSendGate } from '../services/chatStartup.js';
+import { createChatSendGate, dispatchChatSend } from '../services/chatStartup.js';
+import { readBrowserChatRoute, sameChatRoute } from '../services/chatRoutes.js';
 import {
   appendDesktopWorkspaceTurn,
   getDesktopWorkspaceMemory,
@@ -967,6 +968,7 @@ export default function useChat() {
     reserveConversationRoute,
   } = useChatContext();
   const [messages, setMessages] = useState([]);
+  const [hydratedChat, setHydratedChat] = useState(null);
   const [streamingContent, setStreamingContent] = useState('');
   const [thinkingContent, setThinkingContent] = useState('');
   const [taskWorkflow, setTaskWorkflow] = useState(null);
@@ -1192,6 +1194,7 @@ export default function useChat() {
 
   useEffect(() => {
     lastStableAssistantByIdRef.current.clear();
+    setHydratedChat(null);
     if (!user?.uid || !currentConversationId) {
       optimisticConversationIdRef.current = null;
       setMessages(user?.uid ? workspaceHistoryRef.current : []);
@@ -1201,6 +1204,8 @@ export default function useChat() {
     const preserveOptimistic = optimisticConversationIdRef.current === currentConversationId;
     setMessages((previous) => conversationHydrationTimeline(previous, { preserveOptimistic }));
     const unsub = subscribeMessages(currentConversationId, (msgs) => {
+      if (scheduleScope.current.uid !== user.uid || scheduleScope.current.conversationId !== currentConversationId) return;
+      setHydratedChat({ uid: user.uid, conversationId: currentConversationId });
       if (
         optimisticConversationIdRef.current === currentConversationId
         && hasConversationHydrated(msgs)
@@ -1321,7 +1326,7 @@ export default function useChat() {
     return sourceMessages.slice(0, index);
   }, [messages]);
 
-  const sendMessage = useCallback(
+  const sendOnCurrentRoute = useCallback(
     async (content, attachments = [], webSearch = false, options = {}) => {
       if ((!content.trim() && attachments.length === 0) || !user) return;
       const interruptExisting = Boolean(options.interruptExisting || options.replaceMessageId);
@@ -1346,7 +1351,11 @@ export default function useChat() {
       let isNewChat = false;
       let createdConversationId = null;
       let projectConversationAttached = false;
-      const isStartupCurrent = () => generationRunRef.current === runId && !abortRef.current && scheduleScope.current?.uid === user.uid;
+      const routeMatches = id => sameChatRoute(readBrowserChatRoute(), {
+        managed: true, projectId: activeProjectId, conversationId: id,
+      });
+      const isStartupCurrent = () => generationRunRef.current === runId && !abortRef.current
+        && scheduleScope.current?.uid === user.uid && routeMatches(currentConversationId);
       const discardCreatedConversation = async () => {
         if (!createdConversationId) return;
         if (projectConversationAttached && activeProjectId) {
@@ -1424,7 +1433,7 @@ export default function useChat() {
           await reserveConversationRoute(convId);
         }
 
-        if (generationRunRef.current !== runId || abortRef.current) {
+        if (generationRunRef.current !== runId || abortRef.current || !routeMatches(convId)) {
           if (lockedConversationId) {
             releaseConversationRun(lockedConversationId, projectRunToken).catch(() => {});
             lockedConversationId = null;
@@ -1467,7 +1476,8 @@ export default function useChat() {
         }
       }
 
-      const isCurrentRun = () => generationRunRef.current === runId && !abortRef.current && scheduleScope.current?.uid === user.uid;
+      const isCurrentRun = () => generationRunRef.current === runId && !abortRef.current
+        && scheduleScope.current?.uid === user.uid && routeMatches(convId);
       cancelPendingStreamFlushes();
       setIsStartingChat(false);
       setIsGenerating(true);
@@ -3771,6 +3781,33 @@ export default function useChat() {
     ]
   );
 
+  const currentComposer = useRef(null);
+  const pendingSubmission = useRef(null);
+  useLayoutEffect(() => {
+    currentComposer.current = {
+      route: { managed: true, projectId: activeProjectId, conversationId: currentConversationId },
+      uid: user?.uid,
+      ready: !currentConversationId || (hydratedChat?.uid === user?.uid && hydratedChat?.conversationId === currentConversationId),
+      send: sendOnCurrentRoute,
+    };
+    return () => { currentComposer.current = null; };
+  }, [activeProjectId, currentConversationId, hydratedChat, user?.uid, sendOnCurrentRoute]);
+  const sendMessage = useCallback((...args) => {
+    const submission = {};
+    return dispatchChatSend(readBrowserChatRoute, () => currentComposer.current, args, {
+      owner: user?.uid,
+      onWaitingChange(waiting) {
+        if (waiting) {
+          pendingSubmission.current = submission;
+          setIsStartingChat(true);
+        } else if (pendingSubmission.current === submission) {
+          pendingSubmission.current = null;
+          if (!sendGateRef.current.isActive()) setIsStartingChat(false);
+        }
+      },
+    });
+  }, [user?.uid, setIsStartingChat]);
+
   const citationRequests = useRef(null);
   useEffect(() => {
     const controller = new AbortController();
@@ -3799,13 +3836,14 @@ export default function useChat() {
   const retryMessage = useCallback(async (message, webSearch = false) => {
     if (!message?.id || message.role !== 'user') return;
     await sendMessage(message.content || '', cloneAttachmentsForResend(message), webSearch, {
+      expectedConversationId: currentConversationId,
       replaceMessageId: message.id,
       interruptExisting: true,
       taskRequested: message.taskRequested === true,
       ...(message.promptContent ? { promptContent: message.promptContent } : {}),
       ...(message.webPage ? { webPage: message.webPage } : {}),
     });
-  }, [sendMessage]);
+  }, [currentConversationId, sendMessage]);
 
   const editMessage = useCallback(async (message, nextContent, webSearch = false) => {
     if (!message?.id || message.role !== 'user') return;
@@ -3813,11 +3851,12 @@ export default function useChat() {
     if (!content) return;
 
     await sendMessage(content, cloneAttachmentsForResend(message), webSearch, {
+      expectedConversationId: currentConversationId,
       replaceMessageId: message.id,
       interruptExisting: true,
       taskRequested: message.taskRequested === true,
     });
-  }, [sendMessage]);
+  }, [currentConversationId, sendMessage]);
 
   return {
     messages,

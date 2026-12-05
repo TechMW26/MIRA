@@ -1,3 +1,5 @@
+import { sameChatRoute } from './chatRoutes.js';
+
 function defaultSchedule() {
   return new Promise((resolve) => {
     if (typeof requestAnimationFrame === 'function') {
@@ -6,6 +8,38 @@ function defaultSchedule() {
     }
     setTimeout(resolve, 0);
   });
+}
+
+// Navigation changes the address before React commits its replacement composer.
+// Keep a fast submission bound to that address and its own send/history closure.
+export async function dispatchChatSend(readAddress, readComposer, args, {
+  wait = () => new Promise(resolve => setTimeout(resolve, 40)),
+  now = Date.now, timeoutMs = 15_000, owner, onWaitingChange,
+} = {}) {
+  const target = readAddress();
+  const expected = args[3]?.expectedConversationId;
+  if (!target.managed) return { retryInput: true, notice: 'Open a chat to send your message.' };
+  if (expected !== undefined && expected !== target.conversationId) return { cancelled: true };
+  const started = now();
+  const uid = owner || readComposer()?.uid;
+  if (!uid) return { cancelled: true };
+  let waiting = false;
+  try {
+    for (;;) {
+      if (!sameChatRoute(target, readAddress())) return { cancelled: true };
+      const composer = readComposer();
+      if (composer && composer.uid !== uid) return { cancelled: true };
+      if (sameChatRoute(target, composer?.route) && composer.ready) {
+        if (waiting) { waiting = false; onWaitingChange?.(false); }
+        return composer.send(...args);
+      }
+      if (!waiting) { waiting = true; onWaitingChange?.(true); }
+      if (now() - started >= timeoutMs) return { retryInput: true };
+      await wait();
+    }
+  } finally {
+    if (waiting) onWaitingChange?.(false);
+  }
 }
 
 export function createChatSendGate() {
