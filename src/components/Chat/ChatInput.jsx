@@ -1,4 +1,5 @@
 import { useState, useRef, useEffect } from 'react';
+import ToolButton from './ToolButton';
 import { getSelectedModel, setSelectedModel } from '../../services/modelPreference';
 import {
   Send, Square, Paperclip, X, FileText, Image as ImageIcon, FileCode, File, Loader,
@@ -468,33 +469,28 @@ export default function ChatInput({
                 <option value="mira-pro">MIRA Pro</option>
               </select>
               {toolStrip.map(({ id, icon: Icon, title, active, onClick }) => (
-                <button
+                <ToolButton
                   key={id}
-                  type="button"
+                  label={title}
                   onClick={onClick}
                   className="hud-tool"
-                  aria-label={title}
                   aria-controls={id !== 'web' && active ? 'mira-chat-detail' : undefined}
                   aria-expanded={id !== 'web' ? Boolean(active) : undefined}
                   aria-pressed={id === 'web' ? Boolean(active) : undefined}
                   data-active={active || undefined}
-                  title={title}
                 >
                   <Icon size={15} />
-                  <span className="hud-tool-tip">{title}</span>
-                </button>
+                </ToolButton>
               ))}
 
               {hasShare && (
-                <button
-                  type="button"
+                <ToolButton
+                  label="Share"
                   onClick={onShare}
                   className="hud-tool"
-                  title="Share"
                 >
                   <Share2 size={15} />
-                  <span className="hud-tool-tip">Share</span>
-                </button>
+                </ToolButton>
               )}
             </div>
 

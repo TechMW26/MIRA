@@ -8,6 +8,7 @@ import {
 } from 'lucide-react';
 import { extractFileText, isExtractableFile } from '../../utils/fileParser';
 import { getGlobeLayout } from '../../utils/globeLayout';
+import ToolButton from './ToolButton';
 
 const ATTACH_ACCEPT = '.txt,.md,.csv,.json,.js,.jsx,.ts,.tsx,.py,.java,.c,.cpp,.h,.hpp,.html,.css,.xml,.yaml,.yml,.log,.pdf,.doc,.docx,.png,.jpg,.jpeg,.gif,.webp,.svg,.avif,.bmp,.heic';
 const IMAGE_EXTS = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'avif', 'bmp', 'heic']);
@@ -565,17 +566,17 @@ function ToolOrbit({ tools, onSelect }) {
           Math.abs(dx) >= Math.abs(dy) ? (dx > 0 ? 'right' : 'left') : (dy > 0 ? 'bottom' : 'top');
         const Icon = tool.icon;
         return (
-          <button
+          <ToolButton
             key={tool.label}
             type="button"
             onClick={() => onSelect(tool)}
             className="tool-node"
             style={{ left: `${x}px`, top: `${y}px` }}
-            title={tool.label}
+            label={tool.label}
+            placement={placement}
           >
             <Icon size={iconSize} strokeWidth={1.5} />
-            <span className={`tool-node-tip ${placement}`}>{tool.label}</span>
-          </button>
+          </ToolButton>
         );
       })}
     </div>

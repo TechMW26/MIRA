@@ -25,6 +25,7 @@ import { readBrowserChatRoute, sameChatRoute } from '../../services/chatRoutes.j
 import WelcomeScreen from './WelcomeScreen';
 import MiraBloub from './MiraBloub';
 import ChatInput from './ChatInput';
+import { ToolTooltipLayer } from './ToolButton';
 import CanvasPanel from './CanvasPanel';
 import TaskRunner from './TaskRunner';
 import ToolsPanel from './ToolsPanel';
@@ -537,6 +538,7 @@ export default function ChatWindow({ onMiraExpressionChange, compact = false }) 
 
   return (
     <div ref={layoutRef} className={`mira-chat-layout flex-1 flex min-w-0 min-h-0 relative ${compact ? 'desktop-companion-chat' : ''}`}>
+      <ToolTooltipLayer scopeRef={layoutRef} />
       {showShare && <ShareModal messages={messages} title={messages[0]?.content?.slice(0, 50)} onClose={() => setShowShare(false)} />}
 
       {voiceScreenOpen && (
