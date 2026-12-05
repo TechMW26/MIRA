@@ -1,5 +1,6 @@
 import { readMiraProviderError } from './_miraProviderError.js';
 import { fitScriptNinjaRequest } from './_scriptNinjaContext.js';
+import { hasProviderToolMarkup, requestsProviderToolDocs, validArguments } from '../src/services/toolArguments.js';
 
 export const SCRIPT_NINJA_URL = 'https://scriptninja.pro/api/v1/chat/completions';
 export const scriptNinjaConfigured = () => Boolean(String(process.env.SCRIPT_NINJA_KEY || '').trim());
@@ -14,19 +15,22 @@ const nativeTools = new Set(['web.search', 'calculator.evaluate', 'weather.looku
 const alias = name => name.replaceAll('.', '__');
 const validCallId = id => typeof id === 'string' && /^[a-zA-Z0-9_-]{1,160}$/.test(id);
 
-function validArguments(args, schema = {}) {
-  if (!args || typeof args !== 'object' || Array.isArray(args)) return false;
-  if ((schema.required || []).some(key => !Object.hasOwn(args, key))) return false;
-  return Object.entries(args).every(([key, value]) => {
-    const spec = schema.properties?.[key];
-    if (!spec) return schema.additionalProperties !== false;
-    if (spec.enum && !spec.enum.includes(value)) return false;
-    if (spec.type === 'integer') return Number.isInteger(value) && value >= (spec.minimum ?? -Infinity) && value <= (spec.maximum ?? Infinity);
-    if (spec.type === 'array') return Array.isArray(value)
-      && value.length >= (spec.minItems ?? 0) && value.length <= (spec.maxItems ?? Infinity)
-      && (!spec.items?.type || value.every(item => typeof item === spec.items.type && (typeof item !== 'string' || item.trim())));
-    return !spec.type || (typeof value === spec.type && (typeof value !== 'string' || value.trim()));
-  });
+// Normalize only the representation of an offered call. The tool ID, name and
+// argument values must identify the same invocation in the following receipt.
+function normalizeNativeCall(call, offeredTools) {
+  if (!validCallId(call?.id) || (call.type !== undefined && call.type !== 'function')) return null;
+  const fn = call.function;
+  const offered = offeredTools.find(tool => fn?.name === alias(tool.function.name) || fn?.name === tool.function.name);
+  if (!offered) return null;
+  const raw = fn.arguments;
+  let args = raw;
+  if (typeof raw === 'string') {
+    try { args = JSON.parse(raw); } catch { return null; }
+  }
+  if (!validArguments(args, offered.function.parameters)) return null;
+  return { id: call.id, type: 'function', function: {
+    name: alias(offered.function.name), arguments: typeof raw === 'string' ? raw : JSON.stringify(args),
+  } };
 }
 
 function nativeReceiptMessages(turn) {
@@ -50,19 +54,26 @@ export async function requestScriptNinja(params) {
   try {
     return await requestCompletion(params, signal);
   } catch (error) {
-    if (!error.parallelSearches) throw error;
+    if (error.canRetrySynthesis) {
+      signal.throwIfAborted();
+      return requestCompletion({
+        ...params,
+        messages: [...params.messages, { role: 'system', content: 'Finish the current request in ordinary user-facing text using only the conversation and any actual tool results provided. No tools are available. Do not print tool markup or claim another lookup. If evidence is missing, explain what remains uncertain.' }],
+      }, signal, 'answer');
+    }
+    if (!error.canReplanSearch) throw error;
     signal.throwIfAborted();
-    // The host executes one call per turn. Ask for one query for the user's
-    // question rather than executing just the first of several proposed calls.
+    // Ask again on the original conversation. No rejected arguments, receipts
+    // or model-proposed actions are copied into the correction.
     return requestCompletion({
       ...params,
       tools: params.tools.filter(tool => tool?.function?.name === 'web.search'),
-      messages: [...params.messages, { role: 'system', content: 'The proposed parallel searches have not run. Return exactly one native web search call with the single best query for the current user question. Wait for the result before answering.' }],
-    }, signal, true);
+      messages: [...params.messages, { role: 'system', content: 'No search has run for the rejected tool call. Return exactly one native web search call using web__search, with a nonempty string query for the current user question. Wait for the result before answering.' }],
+    }, signal, 'search');
   }
 }
 
-async function requestCompletion({messages, tools = [], maxTokens, model}, signal, requireSingleSearch = false) {
+async function requestCompletion({messages, tools = [], maxTokens, model}, signal, correction = '') {
   const key = String(process.env.SCRIPT_NINJA_KEY || '').trim();
   if (!key) throw new Error('Script Ninja is not configured.');
   const limit = Number(maxTokens ?? process.env.SCRIPT_NINJA_MAX_TOKENS);
@@ -83,7 +94,7 @@ async function requestCompletion({messages, tools = [], maxTokens, model}, signa
     ...(Number.isSafeInteger(limit) && limit > 0 ? { max_tokens: limit } : {}),
     ...(structured.length ? {
       tools: structured.map(tool => ({ type: 'function', function: { ...tool.function, name: alias(tool.function.name) } })),
-      tool_choice: 'auto',
+      tool_choice: correction === 'search' ? { type: 'function', function: { name: alias('web.search') } } : 'auto',
     } : {}),
   };
   const send = body => fetch(SCRIPT_NINJA_URL, {
@@ -113,24 +124,50 @@ async function requestCompletion({messages, tools = [], maxTokens, model}, signa
   const choice = payload?.choices?.[0];
   const message = choice?.message;
   if (choice?.finish_reason === 'content_filter' || (typeof message?.refusal === 'string' && message.refusal.trim())) {
-    return { model: model === 'mira-pro' ? 'mira-pro' : 'mira-fast', message: { content: message?.refusal || 'I can’t complete that request.' }, done: true, done_reason: 'content_filter' };
+    const refusal = message?.refusal;
+    return { model: model === 'mira-pro' ? 'mira-pro' : 'mira-fast', message: { content: refusal && !hasProviderToolMarkup(refusal) ? refusal : 'I can’t complete that request.' }, done: true, done_reason: 'content_filter' };
   }
-  if (message?.tool_calls?.length || requireSingleSearch) {
-    const calls = Array.isArray(message?.tool_calls) ? message.tool_calls : [];
-    const valid = calls.length > 0 && choice?.finish_reason !== 'length' && calls.every(call => {
-      const offered = structured.find(tool => alias(tool.function.name) === call?.function?.name);
-      if (!offered || !validCallId(call.id)) return false;
-      try { return validArguments(JSON.parse(call.function.arguments), offered.function.parameters); }
-      catch { return false; }
-    });
-    if (!valid || calls.length !== 1) {
-      const parallelSearches = valid && calls.length > 1 && calls.every(call => call.function.name === alias('web.search'));
-      throw Object.assign(new Error('The model returned an invalid tool call.'), { status: 422, code: 'mira_invalid_tool_call', parallelSearches });
+  const rawCalls = message?.tool_calls;
+  const hasCalls = Array.isArray(rawCalls) ? rawCalls.length > 0 : rawCalls != null;
+  if (hasCalls || choice?.finish_reason === 'tool_calls' || correction === 'search') {
+    const calls = Array.isArray(rawCalls) ? rawCalls : [];
+    const normalized = choice?.finish_reason !== 'length' && calls.length === 1
+      ? normalizeNativeCall(calls[0], structured) : null;
+    if (!normalized) {
+      // A model can propose a price lookup and a calculation in one turn.
+      // Replan the lookup alone so subsequent calculations use its actual data.
+      const searchOffered = structured.some(tool => tool.function.name === 'web.search');
+      const calculatorOffered = structured.some(tool => tool.function.name === 'calculator.evaluate');
+      const isSearch = call => ['web__search', 'web.search', 'web_search'].includes(call?.function?.name);
+      const onlySearchAndCalculations = calls.some(isSearch) && calls.every(call =>
+        (call?.type === undefined || call.type === 'function') && (isSearch(call)
+          || (calculatorOffered && ['calculator__evaluate', 'calculator.evaluate'].includes(call?.function?.name))));
+      const emptySearchOnly = (rawCalls == null || Array.isArray(rawCalls)) && calls.length === 0
+        && choice?.finish_reason === 'tool_calls' && tools.length === 1;
+      throw Object.assign(new Error('The model returned an invalid tool call. No tool was run.'), {
+        status: 422, code: 'mira_invalid_tool_call', canReplanSearch: searchOffered && (onlySearchAndCalculations || emptySearchOnly),
+      });
     }
+    // A proposed call is not a verified answer. Surface only the invocation
+    // until the host supplies its real receipt, even if the provider sent prose.
+    return {
+      model: model === 'mira-pro' ? 'mira-pro' : 'mira-fast',
+      message: { role: 'assistant', content: null, tool_calls: [normalized] },
+      done: true,
+      done_reason: 'tool_calls',
+    };
+  }
+  if (hasProviderToolMarkup(message?.content, { allowCodeExamples: requestsProviderToolDocs(messages) })
+      || (correction === 'answer' && /\[(?:MIRA_TOOL|WEB_SEARCH|BROWSER_INSPECT)\s*:/i.test(message?.content || ''))) {
+    throw Object.assign(new Error('The model returned an invalid tool call. No tool was run.'), {
+      code: 'mira_invalid_tool_call', status: 422, canRetrySynthesis: !correction && tools.length === 0,
+    });
   }
   if (!message || (!String(message.content || '').trim() && !message.tool_calls?.length)) {
     const error = new Error('The AI provider returned an empty answer.');
     error.code = 'mira_empty_response'; throw error;
   }
-  return {model: model === 'mira-pro' ? 'mira-pro' : 'mira-fast', message, done: true, done_reason: choice.finish_reason || 'stop'};
+  const cleanMessage = { ...message };
+  if (hasProviderToolMarkup(cleanMessage.reasoning_content)) delete cleanMessage.reasoning_content;
+  return {model: model === 'mira-pro' ? 'mira-pro' : 'mira-fast', message: cleanMessage, done: true, done_reason: choice.finish_reason || 'stop'};
 }

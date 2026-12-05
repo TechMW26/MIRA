@@ -75,3 +75,74 @@ test('native tool calls override leaked malformed argument content', () => {
   });
   assert.equal(stripToolControl(control), '');
 });
+
+test('HTTP tool rejection is typed, sanitized and never retried as a completion', async t => {
+  let count = 0;
+  t.mock.method(globalThis, 'fetch', async () => {
+    count++;
+    return Response.json({ error: { code:'mira_invalid_tool_call', message:'unexpected arguments: private data' } }, { status:422 });
+  });
+  await assert.rejects(sendChatMessage([{role:'user',content:'Compare household energy costs.'}], () => {}, [], {model:'mira-fast'}), e => {
+    assert.equal(e.code, 'mira_invalid_tool_call');
+    assert.equal(e.retryable, false);
+    assert.doesNotMatch(e.message, /private/);
+    return true;
+  });
+  assert.equal(count, 1);
+});
+
+test('inline rejections discard partial answers and never execute a partial or unadvertised tool', async () => {
+  const {readChatResponse} = await import('./api.js');
+  const stream = frames => new Response(frames.map(f=>'data: '+JSON.stringify(f)+'\n\n').join(''), { headers:{'content-type':'text/event-stream'} });
+  const part = (call, finish_reason=null) => ({choices:[{delta:{tool_calls:[call]},finish_reason}]});
+  const valid = {index:0,id:'one',type:'function',function:{name:'web.search',arguments:'{"query":"electricity tariff India"}'}};
+  const finish = {choices:[{delta:{},finish_reason:'tool_calls'}]};
+  const cases = [
+    [{message:{content:'Assuming an unverified price'}}, {error:{code:'mira_invalid_tool_call'}}],
+    [part({...valid,type:'plugin'}),finish],
+    [part(valid),part({index:0,id:'changed',function:{}}),finish],
+    [part(valid),part({...valid,index:1,id:'two'}),finish],
+    [part({index:0,id:'one',function:{name:'web.search',arguments:'{"query":'}})],
+    [part({...valid,function:{name:'web.search',arguments:'{"query":42}'}}),finish],
+    [part({...valid,function:{name:'unknown',arguments:'{}'}}),finish],
+    [part(null),finish],
+  ];
+  for (const frames of cases) {
+    const received=[];
+    await assert.rejects(readChatResponse(stream(frames), c=>received.push(c.answerFull)), {code:'mira_invalid_tool_call'});
+    assert.equal(received.some(value=>value.includes('[MIRA_TOOL:')), false);
+  }
+  await assert.rejects(readChatResponse(stream([part(valid),finish]),()=>{},undefined,[]),{code:'mira_invalid_tool_call'});
+  const refusal = await readChatResponse(stream([part({...valid,type:'plugin'}), {choices:[{delta:{refusal:'Declined'},finish_reason:'content_filter'}]}]));
+  assert.equal(refusal.finishReason, 'content_filter');
+  assert.doesNotMatch(refusal.answer, /MIRA_TOOL|tariff/);
+});
+
+test('desktop native invalid proposal is reported without replaying across providers', async t => {
+  const unsupported = {id:'bad',type:'function',function:{name:'unknown',arguments:'{}'}};
+  const previous = globalThis.window;
+  globalThis.window={miraDesktop:{invokeTool:()=>{},requestAgentChat:async()=>({ok:true,toolCalls:[unsupported]})}};
+  const http=t.mock.method(globalThis, 'fetch', async()=> { throw Error('Unexpected retry'); });
+  try {
+    await assert.rejects(sendChatMessage([{role:'user',content:'Get current tariffs.'}],()=>{},[],{model:null,desktopCoding:true}), {code:'mira_invalid_tool_call'});
+    assert.equal(http.mock.callCount(),0);
+  } finally {
+    if (previous===undefined) delete globalThis.window; else globalThis.window=previous;
+  }
+});
+
+test('vendor pseudo-tools split across SSE frames are withheld; documentation examples and provider refusals stay usable', async () => {
+  const {readChatResponse}=await import('./api.js');
+  const frame=(content,finish_reason=null)=>({choices:[{delta:{content},finish_reason}]});
+  const stream=frames=>new Response(frames.map(f=>'data: '+JSON.stringify(f)+'\n\n').join(''));
+  const token='<｜DSML｜invoke name="web.search">';
+  const split=[frame(token.slice(0,6)),frame(token.slice(6)),frame('Arguments hidden','stop')];
+  const received=[];
+  await assert.rejects(readChatResponse(stream(split),c=>received.push(c.answerFull)),{code:'mira_invalid_tool_call'});
+  assert.deepEqual(received,[]);
+  const safe=await readChatResponse(stream([frame(token),{choices:[{delta:{refusal:'Declined'},finish_reason:'content_filter'}]}]));
+  assert.equal(safe.finishReason,'content_filter');
+  const example=await readChatResponse(stream([frame('Use the inline tag `'),frame(token),frame('` only in protocol docs.','stop')]),undefined,undefined,[],true);
+  assert.match(example.answer,/only in protocol docs/);
+  await assert.rejects(readChatResponse(stream(split),undefined,undefined,[],true),{code:'mira_invalid_tool_call'});
+});

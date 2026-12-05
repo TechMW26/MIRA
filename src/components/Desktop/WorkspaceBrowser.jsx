@@ -2,45 +2,6 @@ import { useEffect, useState } from 'react';
 import { ExternalLink, RefreshCw, X } from 'lucide-react';
 import { normalizeLocalPreviewUrl } from '../../services/localPreview.js';
 
-const EDGE_PARTICLE_COUNT = 64;
-const CENTER_PARTICLE_COUNT = 8;
-
-const ambientParticles = Array.from({ length: EDGE_PARTICLE_COUNT + CENTER_PARTICLE_COUNT }, (_, index) => {
-  const onEdge = index < EDGE_PARTICLE_COUNT;
-  const side = index % 4;
-  const along = 3 + ((index * 37) % 94);
-  const inset = 1 + ((index * 17) % 10);
-  let x = 20 + ((index * 29) % 61);
-  let y = 20 + ((index * 43) % 61);
-
-  if (onEdge) {
-    if (side === 0) { x = along; y = inset; }
-    if (side === 1) { x = 100 - inset; y = along; }
-    if (side === 2) { x = along; y = 100 - inset; }
-    if (side === 3) { x = inset; y = along; }
-  }
-
-  const opacity = onEdge ? 0.28 + (index % 5) * 0.065 : 0.08 + (index % 3) * 0.025;
-  const driftX = ((index * 11) % 31) - 15;
-  const driftY = ((index * 7) % 27) - 13;
-  return {
-    '--browser-particle-x': `${x}%`,
-    '--browser-particle-y': `${y}%`,
-    '--browser-particle-size': `${onEdge ? 1.2 + (index % 4) * 0.45 : 0.7 + (index % 3) * 0.2}px`,
-    '--browser-particle-opacity': opacity,
-    '--browser-particle-min-opacity': opacity * 0.62,
-    '--browser-particle-end-opacity': opacity * 0.78,
-    '--browser-particle-delay': `${-((index * 0.47) % 7)}s`,
-    '--browser-particle-duration': `${4.8 + (index % 6) * 0.8}s`,
-    '--browser-particle-drift-x': `${driftX}px`,
-    '--browser-particle-drift-y': `${driftY}px`,
-    '--browser-particle-drift-x-reverse': `${driftX * -0.38}px`,
-    '--browser-particle-drift-y-reverse': `${driftY * 0.35}px`,
-    '--browser-particle-drift-x-mid': `${driftX * 0.62}px`,
-    '--browser-particle-drift-y-mid': `${driftY * -0.45}px`,
-  };
-});
-
 export default function WorkspaceBrowser({ initialUrl, onClose, agentActive = false }) {
   const [input, setInput] = useState(initialUrl || 'http://localhost:3000');
   const [url, setUrl] = useState(normalizeLocalPreviewUrl(initialUrl) || '');
@@ -101,12 +62,7 @@ export default function WorkspaceBrowser({ initialUrl, onClose, agentActive = fa
           <div className="desktop-preview-empty">Start a local development server, then open its terminal link here.</div>
         )}
         {agentActive && (
-          <div className="desktop-browser-ambient" aria-hidden="true">
-            <span className="desktop-browser-edge-tint" />
-            {ambientParticles.map((style, index) => (
-              <span key={index} className="desktop-browser-particle" style={style} />
-            ))}
-          </div>
+          <div className="desktop-browser-agent-indicator" aria-hidden="true" />
         )}
       </div>
     </section>

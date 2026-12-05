@@ -33,6 +33,7 @@ async function requestDeepSeekQuery({ latestMessage, context, signal }) {
 function plannerPrompt({ latestMessage, context }) {
   return [
     'Create one search-engine-ready web query for MIRA.',
+    `Today is ${new Date().toISOString().slice(0, 10)} (UTC). For time-sensitive facts, use the period the user requested. Preserve explicit historical dates.`,
     'Resolve pronouns and follow-up phrases from the supplied conversation context.',
     'Preserve identity constraints such as full name, city, profession, company, platform, date, and requested fact.',
     'Prefer the specific entity from the immediately preceding exchange over generic words in the latest message.',

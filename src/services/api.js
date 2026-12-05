@@ -1,6 +1,6 @@
 import { MODEL_TOOLS } from './modelTools.js';
 import { getSelectedModel } from './modelPreference.js';
-import { TOOL_NAMES } from './toolControl.js';
+import { hasProviderToolMarkup, requestsProviderToolDocs, validArguments } from './toolArguments.js';
 import {
   CHAT_REQUEST_TIMEOUTS,
   getChatRetryDelayMs,
@@ -141,13 +141,14 @@ function extractToolCalls(payload) {
   return [];
 }
 
-function parseToolArguments(value) {
+function parseToolArguments(value, legacySearch) {
   if (value && typeof value === 'object' && !Array.isArray(value)) return value;
   if (typeof value !== 'string' || !value.trim()) return {};
   try {
     const parsed = JSON.parse(value);
     return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
   } catch {
+    if (!legacySearch) return null;
     // Some local tool-capable models wrap string values in repeated quotes
     // (for example {"query":"""algae tree"""}). Repair only that narrow
     // shape so malformed tool arguments remain hidden and executable.
@@ -164,18 +165,32 @@ function parseToolArguments(value) {
   }
 }
 
-export function toolCallsToControl(toolCalls = []) {
-  if (!Array.isArray(toolCalls) || toolCalls.length === 0) return '';
-  for (const toolCall of toolCalls) {
-    const requested = String(toolCall?.function?.name || toolCall?.name || '').trim().toLowerCase();
-    const name = Object.values(TOOL_NAMES).find(name => name === requested || name.replace(/[^A-Za-z0-9_-]/g, '__') === requested);
-    if (!Object.values(TOOL_NAMES).includes(name)) continue;
-    const args = parseToolArguments(toolCall?.function?.arguments ?? toolCall?.arguments);
-    if (!args) continue;
-    const callId = toolCall.id;
-    return `[MIRA_TOOL: ${JSON.stringify({ name, arguments: args, ...(/^[a-zA-Z0-9_-]{1,160}$/.test(callId || '') ? { callId } : {}) })}]`;
-  }
-  return '';
+function invalidToolError() {
+  return new ChatHttpError(422, 'The model returned an invalid tool call.', { code: 'mira_invalid_tool_call', retryable: false });
+}
+
+const filteredAnswer = { answer: 'I can’t help with that request.', thinking: '', incomplete: false, finishReason: 'content_filter' };
+
+function rejectsToolCall(payload) {
+  return [payload?.code, payload?.error?.code, payload?.error?.type].includes('mira_invalid_tool_call')
+    || [payload?.error, payload?.error?.message, payload?.message].some(value =>
+      typeof value === 'string' && /^The model returned an invalid tool call[.!]?$/i.test(value.trim()));
+}
+
+export function toolCallsToControl(toolCalls = [], tools = MODEL_TOOLS, legacySearch = true) {
+  if (!Array.isArray(toolCalls) || toolCalls.length !== 1) return '';
+  const [call] = toolCalls;
+  const requested = String(call?.function?.name || call?.name || '').trim().toLowerCase();
+  const spec = tools.find(tool => {
+    const name = tool.function?.name;
+    return name && (name === requested || name.replace(/[^A-Za-z0-9_-]/g, '__') === requested);
+  })?.function;
+  if (!spec || (call.type != null && call.type !== 'function')) return '';
+  if (call.id != null && (typeof call.id !== 'string' || !/^[a-zA-Z0-9_-]{1,160}$/.test(call.id))) return '';
+  const args = parseToolArguments(call.function?.arguments ?? call.arguments, legacySearch && spec.name === 'web.search');
+  if (!validArguments(args, spec.parameters)) return '';
+  const callId = call.id;
+  return `[MIRA_TOOL: ${JSON.stringify({ name: spec.name, arguments: args, ...(callId ? { callId } : {}) })}]`;
 }
 
 export function extractChatText(payload) {
@@ -238,7 +253,10 @@ function parseStreamData(data, toolState) {
   const flushTools = () => {
     if (!toolState || toolState.emitted || !toolState.calls.size) return '';
     toolState.emitted = true;
-    return toolCallsToControl([...toolState.calls.values()]);
+    if (toolState.invalidMetadata) throw invalidToolError();
+    const control = toolCallsToControl([...toolState.calls.values()], toolState.tools, false);
+    if (!control) throw invalidToolError();
+    return control;
   };
   if (!data || data === '[DONE]') return { answer: data === '[DONE]' ? flushTools() : '', thinking: '', completed: data === '[DONE]' };
   try {
@@ -247,13 +265,22 @@ function parseStreamData(data, toolState) {
     if (choice?.finish_reason === 'content_filter' || payload.done_reason === 'content_filter'
       || choice?.message?.refusal || choice?.delta?.refusal) {
       if (toolState) toolState.emitted = true;
-      return { answer: 'I can’t help with that request.', thinking: '', completed: true, finishReason: 'content_filter' };
+      return { ...filteredAnswer, completed: true };
     }
+    if (rejectsToolCall(payload)) throw invalidToolError();
     const calls = extractToolCalls(payload);
-    if (toolState && (calls.length || toolState.calls.size)) {
+    if (toolState && (calls.length || toolState.calls.size || toolState.invalidMetadata)) {
       for (const [position, call] of calls.entries()) {
+        if (!call || typeof call !== 'object') {
+          toolState.invalidMetadata = true;
+          continue;
+        }
         const index = call.index ?? position;
         const previous = toolState.calls.get(index) || { type: 'function', function: { name: '', arguments: '' } };
+        if (!Number.isInteger(index) || index < 0 || (call.type != null && call.type !== 'function')
+          || (call.id != null && (!/^[a-zA-Z0-9_-]{1,160}$/.test(call.id) || (previous.id != null && previous.id !== call.id)))) {
+          toolState.invalidMetadata = true;
+        }
         if (call.id) previous.id = call.id;
         const part = call.function || call;
         if (part.name) previous.function.name += String(part.name);
@@ -262,18 +289,20 @@ function parseStreamData(data, toolState) {
         toolState.calls.set(index, previous);
       }
       const complete = Boolean(payload.choices?.[0]?.finish_reason || payload.done
-        || calls.length && !payload.choices?.[0]?.delta && calls.every(call => call.index === undefined));
+        || calls.length && !payload.choices?.[0]?.delta && calls.every(call => call?.index === undefined));
       const reason = payload.choices?.[0]?.finish_reason || payload.done_reason || '';
-      if (reason === 'content_filter' || reason === 'length') toolState.emitted = true;
+      if (reason === 'length' || (complete && toolState.invalidMetadata)) throw invalidToolError();
       return { answer: complete ? flushTools() : '', thinking: '', completed: complete, finishReason: reason };
     }
+    if (choice?.finish_reason === 'tool_calls' || payload.done_reason === 'tool_calls') throw invalidToolError();
     return {
       answer: extractChatText(payload),
       thinking: extractThinkingText(payload),
       completed: payload.done === true || Boolean(payload.choices?.[0]?.finish_reason),
       finishReason: payload.choices?.[0]?.finish_reason || payload.done_reason || '',
     };
-  } catch {
+  } catch (error) {
+    if (error?.code === 'mira_invalid_tool_call') throw error;
     return {
       answer: data.startsWith('{') || data.startsWith('[') ? '' : data,
       thinking: '',
@@ -335,8 +364,8 @@ function extractCompleteJsonChunks(buffer) {
   return { chunks, remainder: text.slice(index) };
 }
 
-export async function readChatResponse(response, onChunk, signal) {
-  const toolState = { calls: new Map(), emitted: false };
+export async function readChatResponse(response, onChunk, signal, tools = MODEL_TOOLS, allowCodeExamples = false) {
+  const toolState = { calls: new Map(), emitted: false, tools };
   const reader = response.body?.getReader?.();
   const cancelReader = () => { reader?.cancel().catch(() => {}); };
   if (signal?.aborted) cancelReader();
@@ -348,12 +377,16 @@ export async function readChatResponse(response, onChunk, signal) {
   let fullThinking = '';
   let completed = false;
   let finishReason = '';
+  let providerMarkup = false;
+  let possibleDocumentedMarkup = false;
 
   const append = ({ answer, thinking, completed: ended, finishReason: reason }) => {
     if (finishReason === 'content_filter') return;
     if (reason === 'content_filter') {
       fullAnswer = '';
       fullThinking = '';
+      providerMarkup = false;
+      possibleDocumentedMarkup = false;
     }
     completed ||= Boolean(ended);
     if (reason) finishReason = reason;
@@ -362,7 +395,17 @@ export async function readChatResponse(response, onChunk, signal) {
     if (!answerDelta && !thinkingDelta) return;
 
     if (thinkingDelta) fullThinking += thinkingDelta;
-    if (answerDelta) fullAnswer += answerDelta;
+    if (answerDelta) {
+      const boundary = fullAnswer.slice(-48) + answerDelta;
+      fullAnswer += answerDelta;
+      if (hasProviderToolMarkup(boundary)) {
+        if (allowCodeExamples) possibleDocumentedMarkup = true;
+        else providerMarkup = true;
+      }
+    }
+    // A text rendering of a provider invocation is neither a native tool call
+    // nor an answer. Hold it until the finish reason (a refusal takes priority).
+    if (providerMarkup || possibleDocumentedMarkup || /<\/?[|｜]{1,2}[A-Za-z_|｜]{0,36}$/.test(fullAnswer.slice(-40))) return;
 
     onChunk?.({
       answerDelta,
@@ -438,6 +481,7 @@ export async function readChatResponse(response, onChunk, signal) {
     if (bufferedDocument && fullAnswer) completed = true;
     if (completed) cancelReader();
   } catch (error) {
+    if (error?.code === 'mira_invalid_tool_call') { cancelReader(); throw error; }
     if (signal?.aborted || error?.name === 'AbortError' || !fullAnswer) throw error;
   } finally {
     signal?.removeEventListener?.('abort', cancelReader);
@@ -445,7 +489,10 @@ export async function readChatResponse(response, onChunk, signal) {
   }
 
   if (signal?.aborted) throw new DOMException('Generation stopped by user.', 'AbortError');
-  if (finishReason === 'content_filter') return { answer: 'I can’t help with that request.', thinking: '', incomplete: false, finishReason };
+  if (finishReason === 'content_filter') return { ...filteredAnswer };
+  if (possibleDocumentedMarkup) providerMarkup = hasProviderToolMarkup(fullAnswer, { allowCodeExamples });
+  if (providerMarkup || toolState.invalidMetadata || (toolState.calls.size && !toolState.emitted)) throw invalidToolError();
+  if (possibleDocumentedMarkup) onChunk?.({ answerDelta: '', answerFull: fullAnswer, thinkingDelta: '', thinkingFull: fullThinking });
   return { answer: fullAnswer, thinking: fullThinking, incomplete: !completed || finishReason === 'length', finishReason };
 }
 
@@ -457,6 +504,7 @@ async function extractApiError(response) {
   } catch {
     // A gateway can return plain text or an HTML error page instead of JSON.
   }
+  if (rejectsToolCall(payload)) return invalidToolError();
   const detail = payload?.error?.message ?? payload?.error ?? payload?.detail ?? payload?.message;
   const message = typeof detail === 'string' ? detail : (!payload && !/^\s*</.test(body) ? body : '');
   const error = new ChatHttpError(response.status, message.replace(/\s+/g, ' ').trim().slice(0, 240), payload || {});
@@ -603,7 +651,7 @@ async function requestChatSegment({
         const streamed = await readChatResponse(response, (chunk) => {
           if (String(chunk?.answerFull || '').trim()) receivedAnswer = true;
           onChunk?.(chunk);
-        }, attemptController.signal);
+        }, attemptController.signal, tools, requestsProviderToolDocs(messages));
         const visible = splitThinkingFromRaw(streamed?.answer || '').answer;
         if (!String(visible || '').trim()) throw new Error('The model returned an empty response.');
         diagnosticLog('stream', 'response completed', {
@@ -714,9 +762,13 @@ async function requestPollinationsFallback({ messages, systemPrompt, tools, maxT
       signal: controller.signal,
     });
     const payload = await response.json().catch(() => ({}));
+    if (payload?.finishReason === 'content_filter' || payload?.refusal) return { ...filteredAnswer };
+    if (rejectsToolCall(payload)) throw invalidToolError();
     if (!response.ok) throw new ChatHttpError(response.status, payload?.error || 'Fallback completion failed.');
-    const control = toolCallsToControl(payload?.toolCalls);
+    const control = toolCallsToControl(payload?.toolCalls, tools, false);
+    if (payload?.toolCalls?.length && !control) throw invalidToolError();
     const answer = control || String(payload?.answer || payload?.suggestion || '').trim();
+    if (!control && hasProviderToolMarkup(answer, { allowCodeExamples: requestsProviderToolDocs(messages) })) throw invalidToolError();
     if (!answer) throw new Error('The fallback completion returned no result.');
     diagnosticWarn('model', 'primary model unavailable; Pollinations completion fallback succeeded', {
       toolCall: Boolean(control),
@@ -762,6 +814,11 @@ export async function sendChatMessage(messages, onChunk, images = [], {
       };
       let desktop = await requestDesktopAgentChat(desktopOptions);
       if (desktop) {
+        if (desktop.finishReason === 'content_filter' || desktop.refusal) {
+          onChunk?.(filteredAnswer.answer, filteredAnswer.answer);
+          return returnDetails ? { ...filteredAnswer } : filteredAnswer.answer;
+        }
+        if (desktop.toolCalls?.length && desktop.finishReason === 'length') throw invalidToolError();
         if (desktop.finishReason === 'length') {
           const firstSegment = desktop;
           let first = true;
@@ -772,8 +829,10 @@ export async function sendChatMessage(messages, onChunk, images = [], {
             return { ...segment, incomplete: segment.finishReason === 'length' };
           });
         }
-        const control = toolCallsToControl(desktop.toolCalls);
+        const control = toolCallsToControl(desktop.toolCalls, tools, false);
+        if (desktop.toolCalls?.length && !control) throw invalidToolError();
         const answer = control || String(desktop.answer || '').trim();
+        if (!control && hasProviderToolMarkup(answer, { allowCodeExamples: requestsProviderToolDocs(messages) })) throw invalidToolError();
         if (!answer) throw new Error('The desktop coding provider returned no result.');
         const thinking = String(desktop.thinking || '').trim();
         if (thinking) onThinking?.(thinking);
@@ -781,6 +840,7 @@ export async function sendChatMessage(messages, onChunk, images = [], {
         return returnDetails ? { ...desktop, answer, incomplete: desktop.incomplete || desktop.finishReason === 'length' } : answer;
       }
     } catch (error) {
+      if (error?.code === 'mira_invalid_tool_call') throw error;
       desktopProviderError = error;
       notifyDesktopProviderRequired(error);
       diagnosticWarn('model', 'desktop coding provider unavailable; using primary model fallback', {

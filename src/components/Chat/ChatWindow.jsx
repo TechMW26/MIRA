@@ -23,7 +23,6 @@ import MessageBubble from './MessageBubble';
 import { buildChatDisplayMessages } from '../../services/chatDisplayMessages.js';
 import { readBrowserChatRoute, sameChatRoute } from '../../services/chatRoutes.js';
 import WelcomeScreen from './WelcomeScreen';
-import ParticleGlobe from './ParticleGlobe';
 import MiraBloub from './MiraBloub';
 import ChatInput from './ChatInput';
 import CanvasPanel from './CanvasPanel';
@@ -201,7 +200,6 @@ export default function ChatWindow({ onMiraExpressionChange, compact = false }) 
   }, [selection]);
   const [showShare, setShowShare] = useState(false);
   const [chatFontSize, setChatFontSize] = useState(getStoredFontSize);
-  const [iconAttractor, setIconAttractor] = useState(null);
   const [promptQueue, setPromptQueue] = useState([]);
   const [sharedPromptQueue, setSharedPromptQueue] = useState([]);
   const [activeConversationRun, setActiveConversationRun] = useState(null);
@@ -555,17 +553,6 @@ export default function ChatWindow({ onMiraExpressionChange, compact = false }) 
 
       <div className="mira-chat-column flex flex-col flex-1 min-w-0 min-h-0 relative">
         <div className="mira-chat-history relative flex min-h-0 flex-1">
-          {/* Particle background — always rendered, scattered when messages appear */}
-          {!showWorkspace && !compact && (
-            <div className="absolute inset-0 overflow-hidden pointer-events-none z-0">
-              <ParticleGlobe
-                iconAttractor={iconAttractor}
-                hasMessages={messages.length > 0}
-                thinking={isGenerating || isSearching || taskWorkflow?.status === 'running'}
-                speaking={voice.status === 'speaking'}
-              />
-            </div>
-          )}
           {!showWorkspace && !compact && (
             <MiraBloub
               expression={miraExpression}
@@ -591,7 +578,6 @@ export default function ChatWindow({ onMiraExpressionChange, compact = false }) 
               ) : showingWelcome ? (
                 <WelcomeScreen
                   onSend={(p, atts = []) => sendToChat(p, atts, webSearch)}
-                  onIconHover={setIconAttractor}
                 />
               ) : (
                 displayMessages.map((msg, i) => (

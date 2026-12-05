@@ -50,7 +50,7 @@ export async function completeChatResponse(options, requestSegment) {
         },
       });
     } catch (error) {
-      if (error?.name === 'AbortError') throw error;
+      if (error?.name === 'AbortError' || error?.code === 'mira_invalid_tool_call') throw error;
       answer = appendContinuation(prefix, partialAnswer);
       thinking += partialThinking;
       if (!answer) throw error;

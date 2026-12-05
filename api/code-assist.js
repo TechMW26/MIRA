@@ -286,6 +286,9 @@ export async function requestDeepSeekChat({
     ...(preparedTools.length ? { tools: preparedTools, tool_choice: 'auto' } : {}),
   }, signal);
   const message = result?.choices?.[0]?.message || {};
+  if (result?.choices?.[0]?.finish_reason === 'content_filter' || (typeof message.refusal === 'string' && message.refusal.trim())) {
+    return { answer: message.refusal || 'I can’t complete that request.', model: String(result?.model || model), finishReason: 'content_filter' };
+  }
   const toolCalls = (Array.isArray(message.tool_calls) ? message.tool_calls : []).map((call) => ({
     id: String(call?.id || '').slice(0, 200),
     type: 'function',

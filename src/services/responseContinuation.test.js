@@ -134,3 +134,15 @@ test('user cancellation never triggers another continuation', async () => {
   }),{name:'AbortError'});
   assert.equal(calls,1);
 });
+
+test('a later rejected tool proposal invalidates the draft across segment boundaries', async () => {
+  let calls=0;
+  const rejection=Object.assign(new Error('Invalid tool call'),{code:'mira_invalid_tool_call'});
+  await assert.rejects(completeChatResponse({messages:[]}, async options=>{
+    if (++calls===1) return {answer:'Part of a reply. ',incomplete:true,finishReason:'length'};
+    assert.deepEqual(options.tools,[]);
+    options.onChunk({answerFull:'[MIRA_TOOL: partial'});
+    throw rejection;
+  }), error=>error===rejection);
+  assert.equal(calls,2);
+});

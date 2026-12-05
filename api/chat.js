@@ -1,6 +1,7 @@
 import { requestDeepSeekChat, requestManagedChat, prepareDeepSeekTools } from './code-assist.js';
 import { guardRequest } from './_requestSecurity.js';
 import { readMiraProviderError } from './_miraProviderError.js';
+import { hasProviderToolMarkup, requestsProviderToolDocs } from '../src/services/toolArguments.js';
 import { requestScriptNinja, resolveScriptNinjaModel, scriptNinjaConfigured } from './_scriptNinja.js';
 import {
   composeMiraSystemPrompt,
@@ -175,6 +176,11 @@ function jsonResponse(payload, status = 200) {
   });
 }
 
+function withResearchDate(prompt) {
+  const today = new Date().toISOString().slice(0, 10);
+  return `${prompt}\n\nToday's date (UTC) is ${today}. For current information, search the requested period and location. For a price comparison, cite the source and effective date for each rate you use. A retrieval date alone does not verify that a rate is current. If a rate, location or usage assumption is missing, give a conditional comparison and identify what is needed to decide.`;
+}
+
 function normalizeMessages(messages = [], systemPrompt = '', requestClass = 'chat', includeIdentityPrimer = true, nativeHistory = false) {
   const normalized = (Array.isArray(messages) ? messages : [])
     .map(message => ({
@@ -189,13 +195,13 @@ function normalizeMessages(messages = [], systemPrompt = '', requestClass = 'cha
     return [
       {
         role: 'system',
-        content: String(systemPrompt || 'Complete the requested internal task phase accurately and concisely.').trim(),
+        content: withResearchDate(String(systemPrompt || 'Complete the requested internal task phase accurately and concisely.').trim()),
       },
       ...withoutSystem,
     ];
   }
   return [
-    { role: 'system', content: composeMiraSystemPrompt(systemPrompt) },
+    { role: 'system', content: withResearchDate(composeMiraSystemPrompt(systemPrompt)) },
     ...(includeIdentityPrimer ? MIRA_IDENTITY_PRIMER : []),
     ...withoutSystem,
   ];
@@ -230,7 +236,7 @@ export async function managedFallbackResponse(body, signal) {
   try {
     const result = await requestManagedChat({
       messages: body?.messages,
-      systemPrompt: composeMiraSystemPrompt(body?.systemPrompt),
+      systemPrompt: withResearchDate(composeMiraSystemPrompt(body?.systemPrompt)),
       tools: sanitizeTools(body?.tools),
       maxTokens: body?.max_tokens,
       signal: controller.signal,
@@ -255,16 +261,20 @@ export async function managedFallbackResponse(body, signal) {
 export async function deepSeekChatResponse(body, signal, { recovery = '' } = {}) {
   const result = await requestDeepSeekChat({
     messages: body?.messages,
-    systemPrompt: composeMiraSystemPrompt(body?.systemPrompt),
+    systemPrompt: withResearchDate(composeMiraSystemPrompt(body?.systemPrompt)),
     tools: sanitizeTools(body?.tools),
     maxTokens: body?.max_tokens,
     think: body?.think === true,
     signal,
   });
-  const message = {
-    ...(result.answer ? { content: result.answer } : {}),
-    ...(result.thinking ? { thinking: result.thinking } : {}),
-    ...(result.toolCalls?.length ? { tool_calls: result.toolCalls } : {}),
+  const refused = result.finishReason === 'content_filter';
+  const markup = hasProviderToolMarkup(result.answer, { allowCodeExamples: !refused && requestsProviderToolDocs(body?.messages) });
+  if (markup && !refused) {
+    return jsonResponse({ error: 'The model returned an invalid tool call. No tool was run.', code: 'mira_invalid_tool_call', retryable: false }, 422);
+  }
+  const message = !refused && result.toolCalls?.length ? { tool_calls: result.toolCalls } : {
+    content: refused && markup ? 'I can’t complete that request.' : result.answer || '',
+    ...(!refused && result.thinking && !hasProviderToolMarkup(result.thinking) ? { thinking: result.thinking } : {}),
   };
   return new Response(`${JSON.stringify({ model: result.model, message, done: true, done_reason: result.finishReason })}\n`, {
     status: 200,

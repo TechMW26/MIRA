@@ -27,7 +27,7 @@
     --btn-primary-text: #5eead4;
     --btn-secondary-bg: rgba(94, 234, 212, 0.08);
     --btn-secondary-text: #e6fbff;
-    --user-bubble-bg: rgba(94, 234, 212, 0.08);
+    --user-bubble-bg: #0b191e;
     --user-bubble-text: #e6fbff;
     --avatar-bg: #5eead4;
     --overlay-bg: rgba(0, 5, 10, 0.7);
@@ -369,43 +369,7 @@
 .desktop-browser-viewport { position: relative; display: flex; flex: 1; min-height: 0; overflow: hidden; isolation: isolate; }
 .desktop-browser-viewport > iframe,
 .desktop-browser-viewport > webview { flex: 1; width: 100%; min-height: 0; border: 0; background: #fff; }
-.desktop-browser-ambient { position: absolute; z-index: 4; inset: 0; overflow: hidden; pointer-events: none; }
-.desktop-browser-edge-tint {
-  position: absolute;
-  inset: 0;
-  background:
-    radial-gradient(ellipse at center, transparent 38%, rgba(7, 18, 60, 0.02) 57%, rgba(12, 35, 102, 0.18) 79%, rgba(2, 8, 30, 0.5) 100%),
-    linear-gradient(90deg, rgba(3, 12, 43, 0.42), transparent 13%, transparent 87%, rgba(3, 12, 43, 0.42));
-  box-shadow: inset 0 0 34px rgba(2, 8, 30, 0.38), inset 0 0 96px rgba(17, 48, 134, 0.2);
-  animation: desktop-browser-edge-breathe 5.5s ease-in-out infinite alternate;
-}
-.desktop-browser-particle {
-  position: absolute;
-  left: var(--browser-particle-x);
-  top: var(--browser-particle-y);
-  width: var(--browser-particle-size);
-  height: var(--browser-particle-size);
-  border-radius: 50%;
-  background: rgba(147, 197, 253, 0.92);
-  opacity: var(--browser-particle-opacity);
-  box-shadow: 0 0 5px rgba(59, 130, 246, 0.48);
-  animation: desktop-browser-particle-drift var(--browser-particle-duration) ease-in-out var(--browser-particle-delay) infinite alternate;
-  will-change: transform, opacity;
-}
-@keyframes desktop-browser-particle-drift {
-  0% { transform: translate3d(0, 0, 0) scale(0.75); opacity: var(--browser-particle-min-opacity); }
-  36% { transform: translate3d(var(--browser-particle-drift-x-reverse), var(--browser-particle-drift-y-reverse), 0) scale(1.08); opacity: var(--browser-particle-opacity); }
-  68% { transform: translate3d(var(--browser-particle-drift-x-mid), var(--browser-particle-drift-y-mid), 0) scale(0.88); opacity: var(--browser-particle-end-opacity); }
-  100% { transform: translate3d(var(--browser-particle-drift-x), var(--browser-particle-drift-y), 0) scale(1.18); opacity: var(--browser-particle-opacity); }
-}
-@keyframes desktop-browser-edge-breathe {
-  from { opacity: 0.82; }
-  to { opacity: 1; }
-}
-@media (prefers-reduced-motion: reduce) {
-  .desktop-browser-particle,
-  .desktop-browser-edge-tint { animation: none; }
-}
+.desktop-browser-agent-indicator { position: absolute; z-index: 4; inset: 0; border: 2px solid var(--hud-cyan-dim); pointer-events: none; }
 .desktop-media-preview,
 .desktop-model-preview,
 .desktop-document-preview,
@@ -709,78 +673,6 @@ body {
     .chat-input-wrap--searching .chat-input-aurora-bloom { animation: none; }
   }
 
-  /* Active web-search state belongs to the AI bubble, not the composer. */
-  .assistant-bubble-searching {
-    overflow: visible;
-    box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 28%, transparent),
-                0 12px 34px -18px rgba(56, 189, 248, 0.45);
-    animation: assistant-bubble-search-shadow 3s ease-in-out infinite;
-  }
-  .assistant-bubble-searching::before {
-    content: '';
-    position: absolute;
-    inset: -2px;
-    z-index: 0;
-    border-radius: 18px;
-    padding: 2px;
-    pointer-events: none;
-    background: linear-gradient(90deg,
-      #6366f1, #06b6d4, #22c55e, #facc15, #f97316, #ec4899, #8b5cf6, #6366f1
-    );
-    opacity: 0.75;
-    -webkit-mask:
-      linear-gradient(#000 0 0) content-box,
-      linear-gradient(#000 0 0);
-            mask:
-      linear-gradient(#000 0 0) content-box,
-      linear-gradient(#000 0 0);
-    -webkit-mask-composite: xor;
-            mask-composite: exclude;
-        animation: assistant-bubble-search-fade 3s ease-in-out infinite;
-  }
-  .assistant-bubble-searching::after {
-    content: '';
-    position: absolute;
-    inset: -6px;
-    z-index: 0;
-    border-radius: 22px;
-    pointer-events: none;
-    background: linear-gradient(90deg,
-      rgba(99, 102, 241, 0.22), rgba(56, 189, 248, 0.22), rgba(34, 197, 94, 0.18), rgba(236, 72, 153, 0.2)
-    );
-    filter: blur(12px);
-    opacity: 0.42;
-    animation: assistant-bubble-search-bloom 3s ease-in-out infinite;
-  }
-  .assistant-bubble-searching > * {
-    position: relative;
-    z-index: 1;
-  }
-
-  @keyframes assistant-bubble-search-fade {
-    0%, 100% { opacity: 0.32; }
-    50% { opacity: 0.95; }
-  }
-  @keyframes assistant-bubble-search-bloom {
-    0%, 100% { opacity: 0.12; filter: blur(10px); }
-    50% { opacity: 0.48; filter: blur(14px); }
-  }
-  @keyframes assistant-bubble-search-shadow {
-    0%, 100% {
-      box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 16%, transparent),
-                  0 8px 24px -18px rgba(56, 189, 248, 0.22);
-    }
-    50% {
-      box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 36%, transparent),
-                  0 14px 38px -16px rgba(56, 189, 248, 0.5);
-    }
-  }
-  @media (prefers-reduced-motion: reduce) {
-    .assistant-bubble-searching,
-    .assistant-bubble-searching::before,
-    .assistant-bubble-searching::after { animation: none; }
-  }
-
   /* ── Web-search placeholder shown inside the AI bubble ── */
   .searching-placeholder {
     display: inline-flex;
@@ -788,11 +680,7 @@ body {
     gap: 10px;
     padding: 8px 14px;
     border-radius: 999px;
-    background: linear-gradient(120deg,
-      rgba(99, 102, 241, 0.14),
-      rgba(56, 189, 248, 0.14),
-      rgba(34, 197, 94, 0.14),
-      rgba(99, 102, 241, 0.14));
+    background: var(--bg-tertiary);
     border: 1px solid var(--border);
     color: var(--text-secondary);
     font-size: 13px;
@@ -806,9 +694,7 @@ body {
     width: 22px;
     height: 22px;
     border-radius: 999px;
-    background: linear-gradient(135deg, #6366f1, #06b6d4);
-    color: #fff;
-    animation: searching-icon-pulse 1.8s ease-in-out infinite;
+    color: var(--accent);
   }
   .searching-placeholder-text {
     color: var(--text-secondary);
@@ -832,10 +718,6 @@ body {
   @keyframes searching-placeholder-fade {
     0%, 100% { opacity: 0.72; }
     50% { opacity: 1; }
-  }
-  @keyframes searching-icon-pulse {
-    0%, 100% { box-shadow: 0 0 0 0 rgba(56, 189, 248, 0.28); }
-    50% { box-shadow: 0 0 0 6px rgba(56, 189, 248, 0); }
   }
   @keyframes searching-dot {
     0%, 80%, 100% { opacity: 0.3; transform: translateY(0); }
@@ -861,59 +743,6 @@ body {
   margin-left: 2px;
 }
 
-/* ── Particle text reveal ───────────────────── */
-.particle-text {
-  position: relative;
-  white-space: pre-wrap;
-  word-break: break-word;
-  overflow-wrap: anywhere;
-  line-height: 1.7;
-  contain: paint;
-}
-
-.particle-text-placeholder {
-  min-height: 1.75rem;
-  color: var(--text-tertiary);
-  font-style: italic;
-}
-
-.particle-text-static {
-  opacity: 0.92;
-}
-
-.particle-glyph {
-  display: inline-block;
-  transform-origin: 50% 50%;
-  line-height: inherit;
-  vertical-align: baseline;
-}
-
-.particle-text-active .particle-glyph {
-  animation: particleGlyphIn 0.72s cubic-bezier(0.16, 1, 0.3, 1) both;
-  animation-delay: var(--particle-delay, 0s);
-  will-change: transform, opacity, filter;
-}
-
-@keyframes particleGlyphIn {
-  0% {
-    opacity: 0;
-    transform: translate3d(var(--particle-x, 0), var(--particle-y, 0), 0) rotate(var(--particle-rotate, 0deg)) scale(var(--particle-scale, 1));
-    filter: blur(5px);
-    text-shadow: 0 0 22px var(--accent), 0 0 46px var(--accent-glow);
-  }
-  48% {
-    opacity: 0.85;
-    filter: blur(1.2px);
-    text-shadow: 0 0 14px var(--accent-glow);
-  }
-  100% {
-    opacity: 1;
-    transform: translate3d(0, 0, 0) rotate(0deg) scale(1);
-    filter: blur(0);
-    text-shadow: none;
-  }
-}
-
 /* ── Generated image card ───────────────────── */
 .generated-image-card {
   display: grid;
@@ -932,7 +761,7 @@ body {
   overflow: hidden;
   border-radius: var(--radius-inner);
   border: 1px solid var(--border);
-  background: radial-gradient(circle at 30% 20%, var(--accent-glow), transparent 32%), var(--glass-bg);
+  background: var(--bg-secondary);
   margin-top: 0;
 }
 
@@ -1100,7 +929,6 @@ body {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .particle-text-active .particle-glyph,
   .generated-image-frame.status-loading::before {
     animation: none;
   }
@@ -1312,28 +1140,6 @@ body {
   50% { opacity: 0.7; }
 }
 
-/* ── Image generation blob animations ────────── */
-@keyframes blobMove1 {
-  0% { transform: translate(0, 0) scale(1); }
-  100% { transform: translate(80px, 60px) scale(1.3); }
-}
-@keyframes blobMove2 {
-  0% { transform: translate(0, 0) scale(1); }
-  100% { transform: translate(-70px, -50px) scale(1.2); }
-}
-@keyframes blobMove3 {
-  0% { transform: translate(-50%, -50%) scale(1); }
-  100% { transform: translate(-20%, -80%) scale(1.4); }
-}
-@keyframes blobMove4 {
-  0% { transform: translate(0, 0) scale(1); }
-  100% { transform: translate(-60px, 70px) scale(1.1); }
-}
-@keyframes blobMove5 {
-  0% { transform: translate(0, 0) scale(1); }
-  100% { transform: translate(50px, -40px) scale(1.3); }
-}
-
 /* ── AI Thinking / Smoky Text ────────────────── */
 .thinking-section {
   position: relative;
@@ -1341,9 +1147,7 @@ body {
   margin: 12px 0;
   border: 0;
   border-radius: 12px;
-  background:
-    radial-gradient(circle at 12% 20%, rgba(94, 234, 212, 0.055), transparent 48%),
-    linear-gradient(115deg, rgba(94, 234, 212, 0.028), rgba(148, 163, 184, 0.035) 52%, rgba(59, 130, 246, 0.018));
+  background: var(--bg-tertiary);
   overflow: hidden;
 }
 
@@ -1614,17 +1418,12 @@ body {
 
 /* ─────────────────────────────────────────────
    ✦ MIRA HUD — Next-gen interface
-   Cyan tactical UI with corner widgets, particle
-   globe, and ParticleFrame for AI responses.
+   Chat surfaces and controls.
    ────────────────────────────────────────────── */
 
-/* Tactical ambient glow on the body. */
 body.mira-hud,
 body.mira-hud-active {
-  background:
-    radial-gradient(ellipse at 50% 0%, rgba(94, 234, 212, 0.05) 0%, transparent 55%),
-    radial-gradient(ellipse at 50% 100%, rgba(34, 211, 238, 0.03) 0%, transparent 60%),
-    var(--bg-primary);
+  background: var(--bg-primary);
 }
 
 .app-shell {
@@ -2546,15 +2345,13 @@ body.mira-hud-active {
   position: relative;
   padding: 14px 18px;
   border-radius: var(--radius-panel);
-  background: rgba(2, 16, 22, 0.6);
+  background: #060d13;
   border: 1px solid var(--hud-cyan-dim);
   color: var(--text-primary);
   font-size: 0.95rem;
   line-height: 1.6;
   max-width: 100%;
   overflow-x: auto;
-  backdrop-filter: blur(10px) saturate(140%);
-  -webkit-backdrop-filter: blur(10px) saturate(140%);
 }
 .hud-chat-bubble .prose,
 .hud-chat-bubble p,
@@ -2566,19 +2363,11 @@ body.mira-hud-active {
   overflow-wrap: anywhere;
 }
 .hud-chat-bubble-user {
-  background: var(--glass-bg);
-}
-.hud-chat-bubble-assistant {
-  /* assistant inherits the base styling */
+  background: var(--user-bubble-bg);
 }
 .hud-chat-bubble-assistant.is-thinking-only {
   width: min(100%, 560px);
   padding: 12px 14px;
-  background: rgba(2, 16, 22, 0.34);
-  border-color: rgba(94, 234, 212, 0.1);
-  box-shadow: none;
-  backdrop-filter: blur(7px);
-  -webkit-backdrop-filter: blur(7px);
 }
 .hud-chat-bubble-assistant.is-thinking-only .hud-chat-bubble-label {
   color: rgba(94, 234, 212, 0.56);
@@ -2588,71 +2377,11 @@ body.mira-hud-active {
 .dark .hud-chat-bubble-assistant.is-thinking-only .thinking-line-text {
   color: rgba(148, 163, 184, 0.68);
 }
-@property --hud-shine-angle {
-  syntax: '<angle>';
-  initial-value: 0deg;
-  inherits: false;
-}
 .hud-chat-bubble-assistant.is-active {
-  border-color: transparent;
-  box-shadow: 0 0 22px -6px rgba(94, 234, 212, 0.35);
-}
-.hud-chat-bubble-assistant.is-active::before {
-  content: '';
-  position: absolute;
-  inset: 0;
-  border-radius: inherit;
-  padding: 1.5px;
-  background: conic-gradient(
-    from var(--hud-shine-angle),
-    rgba(94, 234, 212, 0) 0deg,
-    rgba(94, 234, 212, 0.05) 70deg,
-    rgba(94, 234, 212, 1) 170deg,
-    rgba(255, 255, 255, 0.95) 190deg,
-    rgba(94, 234, 212, 0.05) 290deg,
-    rgba(94, 234, 212, 0) 360deg
-  );
-  -webkit-mask:
-    linear-gradient(#000 0 0) content-box,
-    linear-gradient(#000 0 0);
-  -webkit-mask-composite: xor;
-          mask-composite: exclude;
-  pointer-events: none;
-  animation: hudBubbleShine 2.8s linear infinite;
+  border-color: var(--hud-cyan-soft);
 }
 .hud-chat-bubble-assistant.is-task-active {
-  isolation: isolate;
-  overflow: visible;
   min-width: min(100%, 360px);
-  border-radius: 22px;
-  background:
-    radial-gradient(circle at 18% 10%, rgba(94, 234, 212, 0.12), transparent 36%),
-    linear-gradient(145deg, rgba(2, 19, 25, 0.9), rgba(2, 9, 16, 0.82));
-  box-shadow:
-    0 0 30px -7px rgba(94, 234, 212, 0.55),
-    inset 0 0 30px rgba(34, 211, 238, 0.06);
-}
-.hud-chat-bubble-assistant.is-task-active::before {
-  animation: hudBubbleShine 2.2s linear infinite;
-}
-.hud-chat-bubble-assistant.is-task-active::after {
-  content: '';
-  position: absolute;
-  z-index: 0;
-  inset: -5px;
-  border-radius: inherit;
-  background:
-    radial-gradient(circle at 12% 45%, rgba(94, 234, 212, 0.42), transparent 18%),
-    radial-gradient(circle at 87% 28%, rgba(34, 211, 238, 0.34), transparent 20%),
-    radial-gradient(circle at 65% 92%, rgba(45, 212, 191, 0.3), transparent 20%);
-  filter: blur(9px);
-  opacity: 0.7;
-  pointer-events: none;
-  animation: taskLiquidGlow 6.2s ease-in-out infinite alternate;
-}
-.hud-chat-bubble-assistant.is-task-active > * {
-  position: relative;
-  z-index: 1;
 }
 .task-live-status {
   display: grid;
@@ -2673,8 +2402,6 @@ body.mira-hud-active {
   height: 11px;
   border-radius: 50%;
   background: var(--hud-cyan-bright);
-  box-shadow: 0 0 0 0 rgba(94, 234, 212, 0.45), 0 0 12px rgba(94, 234, 212, 0.85);
-  animation: taskLivePulse 1.8s ease-out infinite;
 }
 .task-live-copy {
   color: var(--text-primary);
@@ -2701,25 +2428,11 @@ body.mira-hud-active {
 }
 .task-live-dots i:nth-child(2) { animation-delay: 0.16s; }
 .task-live-dots i:nth-child(3) { animation-delay: 0.32s; }
-@keyframes hudBubbleShine {
-  to { --hud-shine-angle: 360deg; }
-}
-@keyframes taskLiquidGlow {
-  from { transform: translate3d(-3px, 1px, 0) scale(0.99) rotate(-0.4deg); filter: blur(9px) hue-rotate(0deg); }
-  to { transform: translate3d(4px, -2px, 0) scale(1.015) rotate(0.5deg); filter: blur(12px) hue-rotate(22deg); }
-}
-@keyframes taskLivePulse {
-  70% { box-shadow: 0 0 0 8px rgba(94, 234, 212, 0), 0 0 16px rgba(94, 234, 212, 0.9); }
-  100% { box-shadow: 0 0 0 0 rgba(94, 234, 212, 0), 0 0 10px rgba(94, 234, 212, 0.7); }
-}
 @keyframes taskDotFlow {
   0%, 60%, 100% { opacity: 0.3; transform: translateY(0); }
   30% { opacity: 1; transform: translateY(-3px); }
 }
 @media (prefers-reduced-motion: reduce) {
-  .hud-chat-bubble-assistant.is-active::before,
-  .hud-chat-bubble-assistant.is-task-active::after,
-  .task-live-orb,
   .task-live-dots i { animation: none; }
 }
 .hud-chat-bubble-label {
@@ -2733,16 +2446,6 @@ body.mira-hud-active {
   color: var(--hud-cyan-bright);
   text-transform: uppercase;
   margin-bottom: 10px;
-}
-
-/* ── Particle globe stage ── */
-.particle-globe-canvas {
-  position: absolute;
-  inset: 0;
-  width: 100% !important;
-  height: 100% !important;
-  pointer-events: none;
-  z-index: 0;
 }
 
 /* ── MIRA identity — adapted from the MIT-licensed Bloub expression model ── */
@@ -2975,15 +2678,6 @@ body.mira-hud-active {
 
 .mira-bloub[data-activity='searching'] .mira-bloub__face {
   animation: mira-bloub-face-scan 1.75s ease-in-out infinite;
-}
-
-.mira-identity-layer.is-home .mira-bloub::after {
-  content: '';
-  position: absolute;
-  inset: -17%;
-  z-index: -1;
-  border-radius: 50%;
-  background: radial-gradient(circle, rgba(1, 9, 14, 0.78) 0 42%, rgba(1, 9, 14, 0.38) 58%, transparent 72%);
 }
 
 .mira-identity-layer.is-expanded .mira-bloub {

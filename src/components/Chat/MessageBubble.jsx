@@ -7,7 +7,6 @@ import CodeBlock from './CodeBlock';
 import { hasMarkdownCode } from '../../services/codeArtifacts.js';
 import MindMap from './MindMap';
 import Chart from './Chart';
-import ParticleText from './ParticleText';
 import { MessageReferenceMedia } from './RelatedMedia';
 import UserAvatar from '../common/UserAvatar';
 import { sanitizeDocumentContent } from '../../utils/documentContent.js';
@@ -1106,13 +1105,7 @@ function MessageBubble({ message, isLast, onRetry, onEdit, onLoadReferenceMedia,
         ) : message.type === 'image_loading' ? (
           <div className="hud-chat-bubble hud-chat-bubble-assistant">
             <div className="hud-chat-bubble-label">MIRA · RENDERING</div>
-            <div className="w-64 h-64 rounded-md overflow-hidden relative" style={{ background: '#02080e' }}>
-              <div className="absolute w-40 h-40 rounded-full blur-2xl animate-[blobMove1_2s_ease-in-out_infinite_alternate]" style={{ background: 'rgba(94,234,212,0.55)', top: '-10%', left: '-10%' }} />
-              <div className="absolute w-36 h-36 rounded-full blur-2xl animate-[blobMove2_2.4s_ease-in-out_infinite_alternate]" style={{ background: 'rgba(34,211,238,0.5)', bottom: '-10%', right: '-10%' }} />
-              <div className="absolute w-32 h-32 rounded-full blur-3xl animate-[blobMove3_1.8s_ease-in-out_infinite_alternate]" style={{ background: 'rgba(59,130,246,0.5)', top: '50%', left: '50%', transform: 'translate(-50%,-50%)' }} />
-              <div className="absolute w-28 h-28 rounded-full blur-2xl animate-[blobMove4_2.2s_ease-in-out_infinite_alternate]" style={{ background: 'rgba(125,211,252,0.4)', top: '20%', right: '10%' }} />
-              <div className="absolute w-24 h-24 rounded-full blur-xl animate-[blobMove5_1.6s_ease-in-out_infinite_alternate]" style={{ background: 'rgba(94,234,212,0.5)', bottom: '15%', left: '15%' }} />
-            </div>
+            <GeneratedImagePendingCard />
           </div>
         ) : (
           <div className={`hud-chat-bubble hud-chat-bubble-assistant${thinkingOnly ? ' is-thinking-only' : ''}${(!thinkingOnly && (message.isStreaming || searchingBubbleActive || taskBubbleActive)) ? ' is-active' : ''}${taskBubbleActive ? ' is-task-active' : ''}`}>
@@ -1157,7 +1150,7 @@ function MessageBubble({ message, isLast, onRetry, onEdit, onLoadReferenceMedia,
               ) : videoPrompt ? (
                 <GeneratedVideoCard prompt={videoPrompt} />
               ) : message.isStreaming && message.content && !usesCode ? (
-                <ParticleText text={message.content} active />
+                <div className="whitespace-pre-wrap">{message.content}</div>
               ) : (
                 <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>
                   {formattedMarkdownContent}

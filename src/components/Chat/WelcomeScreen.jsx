@@ -467,7 +467,7 @@ function TemplateForm({ template, onSubmit, onClose }) {
   );
 }
 
-export default function WelcomeScreen({ onSend, onIconHover }) {
+export default function WelcomeScreen({ onSend }) {
   const [selectedTemplate, setSelectedTemplate] = useState(null);
 
   // Fixed orbit lineup matching the reference HUD mockup. Each entry pairs
@@ -511,17 +511,16 @@ export default function WelcomeScreen({ onSend, onIconHover }) {
       <ToolOrbit
         tools={orbitTools}
         onSelect={setSelectedTemplate}
-        onHoverChange={onIconHover}
       />
     </>
   );
 }
 
 /**
- * ToolOrbit — tool icons placed around the particle globe within the current
+ * ToolOrbit — tool icons placed around the mascot within the current
  * chat pane, including the narrower desktop workspace split.
  */
-function ToolOrbit({ tools, onSelect, onHoverChange }) {
+function ToolOrbit({ tools, onSelect }) {
   const layerRef = useRef(null);
   const [vp, setVp] = useState(() => ({
     w: typeof window !== 'undefined' ? window.innerWidth : 1280,
@@ -570,10 +569,6 @@ function ToolOrbit({ tools, onSelect, onHoverChange }) {
             key={tool.label}
             type="button"
             onClick={() => onSelect(tool)}
-            onMouseEnter={() => onHoverChange?.({ x, y, label: tool.label })}
-            onMouseLeave={() => onHoverChange?.(null)}
-            onFocus={() => onHoverChange?.({ x, y, label: tool.label })}
-            onBlur={() => onHoverChange?.(null)}
             className="tool-node"
             style={{ left: `${x}px`, top: `${y}px` }}
             title={tool.label}
