@@ -322,6 +322,13 @@ export function referenceMediaForSearch(data, query) {
     url, title: title || url, type: type || 'article', ...(publishedAt ? { publishedAt } : {}),
   }));
   const media = mergeReferenceMedia(data.media, { articles });
+  // Enrich the existing card in place in the gallery order, even if the
+  // media provider and the text search both supplied the same article.
+  const excerpts = new Map((data.results || []).map(row => [row.url, cleanSearchEvidenceText(row.snippet, 800)]));
+  media.articles = media.articles.map(article => {
+    const snippet = excerpts.get(article.url);
+    return snippet && snippet !== article.title ? { ...article, snippet } : article;
+  });
   return Object.values(media).some(items => items.length) ? { ...media, query, galleryVersion: 2 } : null;
 }
 
@@ -344,7 +351,7 @@ function definitionMedia(results, subject, media) {
   };
 }
 
-async function crawlSearchResults(results = [], signal, { includeMedia = false, anchor = '' } = {}) {
+export async function crawlSearchResults(results = [], signal, { includeMedia = false, anchor = '' } = {}) {
   const urls = results
     .map((result) => result?.url)
     .filter((url) => /^https?:\/\//i.test(url || ''))

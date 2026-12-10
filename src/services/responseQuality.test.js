@@ -129,3 +129,12 @@ test('keeps intentional repetition inside fenced code', () => {
     'This explanation is deliberately long enough to be considered for repetition detection.\n\n```txt\nrepeat me\nrepeat me\n```',
   );
 });
+test('research follow-ups retain available sources when the model omits links or invents a destination', () => {
+  const sources = [{ url: 'https://cedar.example/about' }, { url: 'https://history.example/catalog' }];
+  const answer = 'Cedar makes tables. The records do not name a founder.';
+  const linked = appendDefinitionSources(answer + ' [Profile](https://unlisted.example/bio)', sources, { showReferences: true });
+  assert.ok(linked.startsWith(answer));
+  for (const {url} of sources) assert.ok(linked.includes(url));
+  assert.doesNotMatch(linked, /unlisted\.example/);
+  assert.equal(appendDefinitionSources(linked, sources, { showReferences: true }), linked);
+});

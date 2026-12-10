@@ -129,9 +129,10 @@ async function requestCompletion({messages, tools = [], maxTokens, model}, signa
   }
   const rawCalls = message?.tool_calls;
   const hasCalls = Array.isArray(rawCalls) ? rawCalls.length > 0 : rawCalls != null;
-  if (hasCalls || choice?.finish_reason === 'tool_calls' || correction === 'search') {
+  const legacyCall = message?.function_call != null || choice?.finish_reason === 'function_call';
+  if (hasCalls || legacyCall || choice?.finish_reason === 'tool_calls' || correction === 'search') {
     const calls = Array.isArray(rawCalls) ? rawCalls : [];
-    const normalized = choice?.finish_reason !== 'length' && calls.length === 1
+    const normalized = !legacyCall && choice?.finish_reason !== 'length' && calls.length === 1
       ? normalizeNativeCall(calls[0], structured) : null;
     if (!normalized) {
       // A model can propose a price lookup and a calculation in one turn.
@@ -146,6 +147,9 @@ async function requestCompletion({messages, tools = [], maxTokens, model}, signa
         && choice?.finish_reason === 'tool_calls' && tools.length === 1;
       throw Object.assign(new Error('The model returned an invalid tool call. No tool was run.'), {
         status: 422, code: 'mira_invalid_tool_call', canReplanSearch: searchOffered && (onlySearchAndCalculations || emptySearchOnly),
+        // A synthesis turn can receive an unsolicited native call even with no
+        // tool schemas. Discard it and recover from the original evidence.
+        canRetrySynthesis: !correction && tools.length === 0,
       });
     }
     // A proposed call is not a verified answer. Surface only the invocation

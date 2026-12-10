@@ -1,3 +1,4 @@
+import { researchSourceLinks } from './referenceMedia.js';
 import { isSearchResultRelevant } from './webSearch.js';
 import { isAssistantIdentityQuestion } from './contextPolicy.js';
 
@@ -108,7 +109,7 @@ export function buildQualityCorrectionPrompt({
 
 // Use the URLs from retrieval for attribution. The provider can supply prose
 // without having to reproduce a URL from memory.
-export function appendDefinitionSources(answer, results = []) {
+export function appendDefinitionSources(answer, results = [], { showReferences = false } = {}) {
   if (!answer) return answer;
   const sources = results.map(record => {
     if (!URL.canParse(record?.url)) return null;
@@ -131,7 +132,12 @@ export function appendDefinitionSources(answer, results = []) {
     return [...links].join(' · ');
   }).trimEnd();
   const first = sources.find(Boolean);
-  return hasCitation || !first ? text : `${text}\n\nLookup source: ${first.link}`;
+  if (hasCitation || !first) return text;
+  if (showReferences) {
+    const links = researchSourceLinks(results);
+    return links ? text + '\n\n**Sources**\n\n' + links : text;
+  }
+  return `${text}\n\nLookup source: ${first.link}`;
 }
 
 export function humanizeAssistantText(answer = '') {

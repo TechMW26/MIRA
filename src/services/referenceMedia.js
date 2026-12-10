@@ -55,7 +55,7 @@ export function referenceMediaItems(records, kind) {
   return items;
 }
 
-function publicCitationUrl(value) {
+export function publicCitationUrl(value) {
   const url = publicMediaUrl(value);
   if (!url) return '';
   const parsed = new URL(url);
@@ -63,6 +63,30 @@ function publicCitationUrl(value) {
   const signed = [...parsed.searchParams.keys()].some(key =>
     /^(?:access_token|api[_-]?key|auth(?:orization)?|token|sig(?:nature)?|x-amz-.+|x-goog-.+)$/i.test(key));
   return signed ? '' : url;
+}
+
+export function researchSourceUrl(value) {
+  const href = publicCitationUrl(value);
+  if (!href) return '';
+  // Literal brackets in a page path or query can look like an executable MIRA
+  // marker when the resulting message is parsed. Preserve IPv6 host brackets.
+  const url = new URL(href);
+  const safeBrackets = text => text.replaceAll('[', '%5B').replaceAll(']', '%5D');
+  return url.origin + safeBrackets(url.pathname + url.search);
+}
+
+export function researchSourceLinks(sources) {
+  const links = new Map();
+  for (const source of sources) {
+    const url = researchSourceUrl(source?.url);
+    if (!url || links.has(url)) continue;
+    // Source titles are untrusted and can contain MIRA controls or Markdown.
+    // Use the validated host as a label and wrap the canonical URL for paths with parentheses.
+    const host = new URL(url).hostname.replace(/^www\.|^\[|\]$/g, '');
+    links.set(url, `[${host}](<${url}>)`);
+    if (links.size === 3) break;
+  }
+  return [...links.values()].join(' · ');
 }
 
 export function canLoadCitedMedia(message = {}) {

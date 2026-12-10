@@ -387,6 +387,35 @@ test('a search correction honors provider refusal and does not retry after cance
 const providerMarkup = '<｜｜DSML｜｜tool_calls><｜｜DSML｜｜invoke name="web__search"><｜｜DSML｜｜parameter name="query">rejected draft query</｜｜DSML｜｜parameter></｜｜DSML｜｜invoke></｜｜DSML｜｜tool_calls>';
 const completeText = (message, finish_reason = 'stop') => Response.json({ choices: [{ message, finish_reason }] });
 
+test('an unsolicited function call during a tool-free follow-up gets one evidence-only correction', async () => {
+  const messages = [
+    { role: 'assistant', content: 'The Cedar Works catalog lists its products but does not identify its founders.' },
+    { role: 'user', content: 'Based on these findings, tell me about the company and its founders.' },
+  ];
+  const call = nativeCall('unrequested', 'web__search', '{"query":"rejected draft query"}');
+  for (const first of [
+    { tool_calls: [call], content: 'Fabricated founder' },
+    { function_call: call.function, content: 'Fabricated founder' },
+  ]) {
+    let requests = 0;
+    await mocked(async (_url, options) => {
+      const body = JSON.parse(options.body);
+      assert.equal(body.tools, undefined);
+      assert.equal(body.model, 'ninja-pro');
+      assert.doesNotMatch(options.body, /rejected draft query|Fabricated founder/);
+      if (++requests === 1) return completeText(first);
+      assert.deepEqual(body.messages.slice(-3, -1), messages);
+      return completeText({content:'Cedar Works publishes a product catalog. The findings do not identify its founders.'});
+    }, async () => {
+      const result = await miraChatResponse({messages, tools: [], model:'mira-pro'});
+      const answer = JSON.parse(await result.text());
+      assert.match(answer.message.content, /do not identify its founders/);
+      assert.equal(answer.message.tool_calls, undefined);
+      assert.equal(requests, 2);
+    });
+  }
+});
+
 test('a tool-free synthesis replaces leaked provider markup using the original, correlated evidence exactly once', async () => {
   const question = 'Compare garden lights using the public evidence.';
   const receipt = { name: 'web.search', callId: 'search_8', arguments: { query: 'garden lights' }, success: true, result: 'PUBLIC_RECEIPT' };
