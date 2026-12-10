@@ -63,7 +63,7 @@ import { currentPriceComparisonGap } from '../services/priceComparison.js';
 import { buildEvidenceFallbackAnswer, loadCitedMedia, mergeReferenceMedia, referenceMediaForSearch, searchWeb } from '../services/webSearch';
 import { extractCitedReferenceUrls, researchSourceUrl } from '../services/referenceMedia.js';
 import { allowsReferenceLookup, createReferenceLookupQueue, REFERENCE_DISCOVERY_VERSION, REFERENCE_RETRY_DELAY, shouldDiscoverReferences } from '../services/referenceDiscovery.js';
-import { referencedResearch, researchFollowupPrompt } from '../services/researchFollowup.js';
+import { referencedResearch, researchAnswerGuidance, researchFollowupPrompt } from '../services/researchFollowup.js';
 import { hydrateResearchSources } from '../services/researchSourcePassages.js';
 import { formSearchQuery, modelSearchQuery } from '../services/searchQuery';
 import {
@@ -1721,6 +1721,12 @@ export default function useChat() {
         // search query. The resumed worker decides what evidence it needs.
         if (pendingQuestion) { retrievalPolicy.search = false; retrievalPolicy.searchPriority = false; }
         if (isWorkplaceChat(convId)) { retrievalPolicy.search = false; retrievalPolicy.searchPriority = false; retrievalPolicy.includeMedia = false; retrievalPolicy.allowSearchTool = false; }
+        const mayReadCitations = priorResearch && retrievalPolicy.allowSearchTool && !activeProjectId;
+        // "Based on these findings" asks for a synthesis of the cited pages.
+        // Reading those pages and starting a different search are separate actions.
+        if (priorResearch?.fromFindings && !explicitlyRequestsExternalSearch) {
+          Object.assign(retrievalPolicy, decideRetrievalPolicy({ hasAuthoritativeContext: true }));
+        }
         allowReferenceLookup = !researchDeclined && !isWorkplaceChat(convId) && !definitionScope.localOnly
           && (retrievalPolicy.allowSearchTool || Boolean(websiteInspectionRequest));
         const agentRuntime = getAgentRuntimeCapabilities();
@@ -2424,7 +2430,7 @@ export default function useChat() {
           }
 
           if (priorResearch) {
-            if (retrievalPolicy.allowSearchTool && !activeProjectId) {
+            if (mayReadCitations) {
               priorResearch = await hydrateResearchSources(priorResearch, { request: content, signal: researchController.signal });
               if (!isCurrentRun()) return;
             }
@@ -2583,7 +2589,7 @@ export default function useChat() {
                   ? { uid: user.uid, conversationId: convId, query: content } : undefined,
                 think: shouldThink,
                 tools: responseModelTools,
-                systemPrompt: definitionSubject ? buildSearchToolGuidance(retrievalPolicy) : undefined,
+                systemPrompt: priorResearch ? researchAnswerGuidance : definitionSubject ? buildSearchToolGuidance(retrievalPolicy) : undefined,
                 voice: Boolean(options.voice),
                 onThinking: (accumulated) => {
                   if (!isCurrentRun()) return;
@@ -3738,7 +3744,7 @@ export default function useChat() {
             });
             if (priorResearch) {
               const sources = [...(groundingSearchData?.results || []), ...(mediaForMessage?.articles || []), ...priorResearch.sources];
-              fullText = appendDefinitionSources(fullText, sources.map(source => ({ url: researchSourceUrl(source?.url) })), { showReferences: true });
+              fullText = appendDefinitionSources(fullText, sources.map(source => ({ ...source, url: researchSourceUrl(source?.url) })), { showReferences: true });
             } else if ((definitionSubject || recoveringToolLookup || groundingFreshnessRequested) && groundingSearchData) {
               const sourceRecords = attemptedTextRepair
                 ? groundingSearchData.results.map(source => ({ url: researchSourceUrl(source?.url) }))

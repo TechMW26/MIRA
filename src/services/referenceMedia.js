@@ -77,7 +77,12 @@ export function researchSourceUrl(value) {
 
 export function researchSourceLinks(sources) {
   const links = new Map();
-  for (const source of sources) {
+  // A fallback citation should point to the passages used for this answer.
+  // Title-only cards remain available in the original research gallery.
+  const read = sources.filter(source => source?.readForFollowup);
+  const excerpts = sources.filter(source => typeof source?.snippet === 'string' && source.snippet.trim() && source.snippet !== source.title);
+  const references = read.length ? read : [...excerpts, ...sources];
+  for (const source of references) {
     const url = researchSourceUrl(source?.url);
     if (!url || links.has(url)) continue;
     // Source titles are untrusted and can contain MIRA controls or Markdown.

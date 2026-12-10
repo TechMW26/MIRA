@@ -94,6 +94,39 @@ test('a failed or malformed repair gives a source gap without leaking partial ou
   await assert.rejects(answerRejectedTool(args, async () => { throw abort; }), err => err === abort);
 });
 
+test('an announced lookup followed by citations is corrected from the same evidence, with tools disabled', async () => {
+  const history = [{role:'user', content:'Based on these findings, tell me about the company and its founders'}];
+  const sources = [{url:'https://example.org/about', title:'About', snippet:'The group operates a lamp factory. Its board is led by Jo.'}];
+  const plan = "I need to tell you about the company and its founders, but I don't have verified details from the previous search results. Let me check the company website and available sources to give you accurate information.\n\n**Sources**\n\n[example.org](<https://example.org/about>)";
+  const grounded = 'The group operates a lamp factory. Its board is led by Jo. The cited page does not identify its founders.';
+  let calls = 0;
+  const answer = await answerRejectedTool({history, sources}, async (messages, onChunk, images, options) => {
+    assert.deepEqual(messages, history);
+    assert.equal(onChunk, undefined);
+    assert.deepEqual(options.tools, []);
+    assert.equal(options.returnDetails, true);
+    assert.match(options.systemPrompt, /director, executive or owner/);
+    return {answer: ++calls === 1 ? plan : grounded};
+  });
+  assert.equal(calls, 2);
+  assert.equal(answer, grounded);
+});
+
+test('repeated promises or links alone end with a source gap and no action', async () => {
+  for (const draft of ['Let me check the company site.', 'Sources: [directory](https://example.org/about)',
+    '[directory](https://example.org/about)', '1. [directory](https://example.org/about)']) {
+    let calls = 0;
+    const answer = await answerRejectedTool({history:[], sources:[{url:'https://example.org/about'}]}, async () => {
+      calls++;
+      return {answer:draft};
+    });
+    assert.equal(calls, 2);
+    assert.match(answer, /source links and titles/);
+    assert.match(answer, /https:\/\/example\.org\/about/);
+    assert.doesNotMatch(answer, /Let me check/);
+  }
+});
+
 test('a terminal evidence gap preserves up to three clickable sources without duplicating or interpreting unsafe citation data', async () => {
   const sources = [
     {url:'javascript:alert(1)'}, {url:'https://127.0.0.1/private'}, {url:'https://example.org/?access_token=secret'},

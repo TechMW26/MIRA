@@ -129,6 +129,15 @@ test('keeps intentional repetition inside fenced code', () => {
     'This explanation is deliberately long enough to be considered for repetition detection.\n\n```txt\nrepeat me\nrepeat me\n```',
   );
 });
+test('fallback links prioritize the cited passage read for this follow-up', () => {
+  const directory = { url: 'https://reviews.example/cedar' };
+  const unrelated = { url: 'https://example.org/jobs', snippet: 'Former Cedar employees posted reviews.' };
+  const profile = { url: 'https://cedar.example/history', snippet: 'Lee founded Cedar Works.', readForFollowup: true };
+  const answer = appendDefinitionSources('Lee founded Cedar Works.', [directory, unrelated, profile], { showReferences: true });
+  assert.ok(answer.includes(profile.url));
+  assert.ok(!answer.includes(unrelated.url) && !answer.includes(directory.url));
+});
+
 test('research follow-ups retain available sources when the model omits links or invents a destination', () => {
   const sources = [{ url: 'https://cedar.example/about' }, { url: 'https://history.example/catalog' }];
   const answer = 'Cedar makes tables. The records do not name a founder.';

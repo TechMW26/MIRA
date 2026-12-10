@@ -17,6 +17,7 @@ test('restored source cards resolve an explicit or implicit follow-up to the rig
   for (const text of [request, 'Who founded it?', 'Tell me about the company.', 'What about its founders?', 'And their founders?']) {
     const context = await referencedResearch(text, history);
     assert.equal(context.query, topic);
+    assert.equal(context.fromFindings, text === request);
     assert.deepEqual(context.history, [question, reply]);
     assert.deepEqual(context.sources, [{ url, title: 'Cedar Works overview', snippet: '', fromGallery: true }]);
     assert.equal(context.only, false);
