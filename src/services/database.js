@@ -1,3 +1,4 @@
+import { learningEnrollment } from './learningEnrollment.js';
 import { readRememberedUser } from './authSessionStore.js';
 import { db } from '../config/firebase';
 import {
@@ -68,7 +69,10 @@ export function queueTerminalReply(uid, convId, message) {
 
 export function resumeReplyDelivery(uid) {
   if (!uid) return () => {};
-  const retry = () => replyDelivery.retry(uid);
+  const retry = () => {
+    replyDelivery.retry(uid);
+    void learningEnrollment.retry(uid);
+  };
   retry();
   const timer = setInterval(retry, 15_000);
   globalThis.window?.addEventListener('online', retry);

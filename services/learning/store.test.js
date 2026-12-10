@@ -8,7 +8,7 @@ const scope = { conversationId: 'original', questionId: 'm100', answerId: 'm101'
 const query = { conversationId: 'personal', query: question };
 const day = '2026-12-10';
 
-function fixture() {
+function fixture({ review = async () => true } = {}) {
   const blobs = new Map(), db = new Map(), calls = [];
   const account = uid => 'learning/v1/accounts/' + uid;
   const read = async path => ({ value: structuredClone(blobs.get(path)) || null });
@@ -21,7 +21,7 @@ function fixture() {
   const dbRead = async (path, params) => {
     calls.push([path, params]);
     const row = db.get(path);
-    if (!row || !params?.orderBy) return structuredClone(row) || null;
+    if (!row || !params?.orderBy) return structuredClone(row) ?? null;
     const keys = Object.keys(row).sort().filter(key => (!params.startAt || key >= params.startAt) && (!params.endAt || key <= params.endAt));
     return Object.fromEntries(keys.slice(0, params.limitToFirst).map(key => [key, structuredClone(row[key])]));
   };
@@ -31,9 +31,10 @@ function fixture() {
     m100: { role: 'user', author: { uid: 'alice' }, content: question, timestamp: 101 },
     m101: { role: 'assistant', generatedBy: { uid: 'alice' }, content: answer, timestamp: 102 }
   });
-  const store = createLearningStore({ account, read, change, database: dbRead });
+  const store = createLearningStore({ account, read, change, database: dbRead, review });
   return { blobs, db, calls, account, read, change, dbRead, ...store,
     approve: () => store.learningAction('alice', { ...scope, action: 'approve' }),
+    observe: () => store.learningAction('alice', { ...scope, action: 'observe' }),
     run: () => store.processAccount(account('alice'), day) };
 }
 
@@ -153,4 +154,188 @@ test('source revocation or a changed destination while retrieving blocks the in-
     } });
     assert.deepEqual(await racing.retrieveLearning('alice', query), []);
   }
+});
+
+test('new personal exchanges enroll automatically, with per-source checks before daily review and indexing', async () => {
+  const reviews = [];
+  const f = fixture({ review: async example => { reviews.push(example); return true; } });
+  const rows = f.db.get('messages/original');
+  // Existing withdrawals in the first release left no receipt. Old text is
+  // never automatically enrolled, even when a client asks for it by ID.
+  assert.deepEqual(await f.observe(), { status: 'excluded' });
+  assert.equal(f.blobs.size, 0);
+  rows.m100.automaticLearning = true;
+  rows.m101.isStreaming = true;
+  assert.deepEqual(await f.observe(), { status: 'excluded' });
+  delete rows.m101.isStreaming;
+  rows.m100.author.uid = 'bob';
+  assert.deepEqual(await f.observe(), { status: 'excluded' });
+  rows.m100.author.uid = 'alice';
+  f.db.get('conversations/alice/original').projectId = 'project';
+  assert.deepEqual(await f.observe(), { status: 'excluded' });
+  delete f.db.get('conversations/alice/original').projectId;
+  assert.equal(f.blobs.size, 0);
+  assert.deepEqual(await f.observe(), { status: 'pending' });
+  const saved = structuredClone(f.blobs.get(f.account('alice')));
+  assert.ok(!JSON.stringify(saved).includes(question));
+  assert.deepEqual(await f.observe(), { status: 'pending' });
+  assert.deepEqual(f.blobs.get(f.account('alice')), saved);
+  assert.deepEqual(await f.retrieveLearning('alice', query), []);
+  assert.deepEqual(await f.run(), { done: true, processed: 1 });
+  assert.deepEqual(await f.observe(), { status: 'indexed' });
+  assert.deepEqual(await f.retrieveLearning('alice', query), [{ question, answer }]);
+  await f.processAccount(f.account('alice'), '2026-12-11');
+  assert.deepEqual(reviews, [{ question, answer }]);
+});
+
+test('automatic learning cannot revive a withdrawn, rejected or edited exchange; a deliberate restore requires an eligible source', async () => {
+  const f = fixture({ review: async () => false });
+  f.db.get('messages/original').m100.automaticLearning = true;
+  await f.learningAction('alice', { ...scope, action: 'revoke' });
+  assert.deepEqual(await f.observe(), { status: 'revoked' });
+  assert.equal((await f.run()).processed, 0);
+  const listed = await f.learningAction('alice', { action: 'list', conversationId: scope.conversationId });
+  assert.equal(listed.items[0].status, 'revoked');
+  await f.approve();
+  await f.run();
+  f.db.get('messages/original').m101.content = 'A changed response that must be checked before it can be learned.';
+  assert.deepEqual(await f.observe(), { status: 'excluded' });
+  f.db.get('messages/original').m101.content = answer;
+  assert.deepEqual(await f.observe(), { status: 'excluded' });
+  assert.deepEqual(await f.retrieveLearning('alice', query), []);
+
+  const rejected = fixture({ review: async () => false });
+  rejected.db.get('messages/original').m100.automaticLearning = true;
+  await rejected.observe();
+  assert.deepEqual(await rejected.run(), { done: true, processed: 1 });
+  assert.deepEqual(await rejected.observe(), { status: 'excluded' });
+  assert.deepEqual(await rejected.retrieveLearning('alice', query), []);
+  assert.ok(!JSON.stringify(rejected.blobs.get(rejected.account('alice'))).includes(answer));
+});
+
+test('the account preference blocks automatic enrollment, source reads, review and retrieval', async () => {
+  const f = fixture({ review: async () => assert.fail('disabled accounts must not send a sample for review') });
+  f.db.get('messages/original').m100.automaticLearning = true;
+  const prefPath = 'users/alice/preferences/adaptiveLearning';
+  f.db.set(prefPath, false);
+  assert.deepEqual(await f.observe(), { status: 'excluded' });
+  assert.deepEqual(f.calls.map(([path]) => path), [prefPath]);
+  assert.equal(f.blobs.size, 0);
+  f.db.set(prefPath, true);
+  await f.observe();
+  f.db.set(prefPath, false);
+  f.calls.length = 0;
+  assert.deepEqual(await f.run(), { done: true, processed: 0 });
+  assert.deepEqual(f.calls.map(([path]) => path), [prefPath]);
+  await f.learningAction('alice', { ...scope, action: 'revoke' });
+  const other = fixture();
+  await other.approve(); await other.run();
+  other.db.set(prefPath, false);
+  other.calls.length = 0;
+  assert.deepEqual(await other.retrieveLearning('alice', query), []);
+  assert.deepEqual(other.calls.map(([path]) => path), [prefPath]);
+});
+
+test('failed automatic reviews cannot starve other pairs or stay on the same day indefinitely', async () => {
+  let unavailable = true;
+  let reviews = 0;
+  const f = fixture({ review: async pair => {
+    reviews++;
+    if (unavailable && pair.question === question) throw Error('temporary reviewer outage');
+    return true;
+  } });
+  const rows = f.db.get('messages/original');
+  rows.m100.automaticLearning = true;
+  await f.observe();
+  rows.m200 = { ...rows.m100, content: 'Why are sundial hour lines marked on the dial?' };
+  rows.m201 = { ...rows.m101 };
+  await f.learningAction('alice', { action: 'observe', conversationId: 'original', questionId: 'm200', answerId: 'm201' });
+  assert.deepEqual(await f.run(), { done: false, processed: 1 });
+  assert.deepEqual(await f.run(), { done: true, processed: 0 });
+  assert.equal(reviews, 3);
+  const rowsAfter = Object.values(f.blobs.get(f.account('alice')).pairs);
+  assert.equal(rowsAfter.find(row => row.questionId === 'm100').status, 'pending');
+  assert.equal(rowsAfter.find(row => row.questionId === 'm200').status, 'indexed');
+  unavailable = false;
+  await f.processAccount(f.account('alice'), '2026-12-11');
+  assert.equal(reviews, 4);
+  assert.equal(Object.values(f.blobs.get(f.account('alice')).pairs).filter(row => row.status === 'indexed').length, 2);
+});
+
+test('a newly observed pair fits even if another exchange was processed earlier that day', async () => {
+  const f = fixture();
+  await f.approve(); await f.run();
+  const rows = f.db.get('messages/original');
+  rows.m300 = { ...rows.m100, automaticLearning: true };
+  rows.m301 = { ...rows.m101 };
+  await f.learningAction('alice', { action: 'observe', conversationId: 'original', questionId: 'm300', answerId: 'm301' });
+  assert.deepEqual(await f.run(), { done: true, processed: 1 });
+  assert.deepEqual(await f.run(), { done: true, processed: 0 });
+  assert.ok(Object.values(f.blobs.get(f.account('alice')).pairs).every(row => row.status === 'indexed'));
+});
+
+test('restoring a marked exchange queues the same model review as automatic discovery', async () => {
+  let reviews = 0;
+  const f = fixture({ review: async () => { reviews++; return false; } });
+  f.db.get('messages/original').m100.automaticLearning = true;
+  await f.learningAction('alice', { ...scope, action: 'revoke' });
+  assert.deepEqual(await f.approve(), { status: 'pending' });
+  assert.equal((await f.run()).done, true);
+  assert.equal(reviews, 1);
+  assert.deepEqual(await f.retrieveLearning('alice', query), []);
+  assert.deepEqual(await f.observe(), { status: 'excluded' });
+});
+
+test('an immediate owner correction excludes an automatically observed example without sending the follow-up to review', async () => {
+  let reviews = 0;
+  const f = fixture({ review: async example => {
+    reviews++;
+    assert.deepEqual(example, { question, answer });
+    return true;
+  } });
+  const rows = f.db.get('messages/original');
+  rows.m100.automaticLearning = true;
+  await f.observe();
+  rows.m102 = { role: 'user', author: { uid: 'alice' }, content: "No, that's incorrect. A correction to your answer follows." };
+  assert.deepEqual(await f.run(), { done: true, processed: 1 });
+  assert.equal(reviews, 0);
+  assert.deepEqual(await f.retrieveLearning('alice', query), []);
+  rows.m102.content = 'Can you explain the role of the gnomon?';
+  await f.approve();
+  await f.run();
+  assert.equal(reviews, 1);
+  rows.m102.content = "That's not accurate.";
+  assert.deepEqual(await f.retrieveLearning('alice', query), []);
+});
+
+test('first-time withdrawals require actual owned adjacent messages and cannot fill storage with fabricated IDs', async () => {
+  const f = fixture();
+  for (const uid of ['alice', 'bob']) {
+    await f.learningAction(uid, { ...scope, questionId: 'invented1', answerId: 'invented2', action: 'revoke' });
+    assert.deepEqual(f.blobs.get(f.account(uid))?.pairs || {}, {});
+  }
+  const last = f.calls.findLastIndex(([path]) => path === 'conversations/bob/original');
+  assert.ok(last >= 0);
+  assert.ok(!f.calls.slice(last).some(([path]) => path === 'messages/original'));
+  await f.approve(); await f.run();
+  f.db.delete('conversations/alice/original');
+  f.calls.length = 0;
+  await f.learningAction('alice', { ...scope, action: 'revoke' });
+  assert.deepEqual(f.calls, []);
+  const record = f.blobs.get(f.account('alice'));
+  assert.equal(Object.values(record.pairs)[0].status, 'revoked');
+  assert.ok(!JSON.stringify(record).includes(answer));
+});
+
+test('a withdrawal also removes a concurrently visible receipt after the original chat has disappeared', async () => {
+  const f = fixture();
+  await f.approve(); await f.run();
+  f.db.delete('conversations/alice/original');
+  const racing = createLearningStore({ account: f.account, database: f.dbRead, change: f.change,
+    read: async () => ({ value: null }) });
+  await racing.learningAction('alice', { ...scope, action: 'revoke' });
+  const saved = f.blobs.get(f.account('alice'));
+  assert.equal(Object.values(saved.pairs)[0].status, 'revoked');
+  assert.equal(saved.model.documents, 0);
+  assert.ok(!JSON.stringify(saved).includes(answer));
 });

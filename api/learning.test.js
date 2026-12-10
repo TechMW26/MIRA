@@ -25,6 +25,18 @@ test('learning management accepts only the signed account and source identifiers
   assert.equal((await handleLearningRequest(makeRequest({ action: 'trainEveryone' }), assert.fail, assert.fail)).status, 400);
 });
 
+test('automatic enrollment takes two identifiers and authenticates the owner before dispatch', async () => {
+  const body = { action: 'enroll', conversationId: 'personal-chat', questionId: 'q', uid: 'another-account', answer: 'spoof' };
+  const response = await handleLearningRequest(makeRequest(body), async () => ({uid:'owner'}), assert.fail, (uid, ids) => {
+    assert.equal(uid,'owner');
+    assert.deepEqual(ids,{conversationId:'personal-chat',questionId:'q'});
+    return {status:'enrolled'};
+  });
+  assert.deepEqual(await response.json(), {status:'enrolled'});
+  assert.equal((await handleLearningRequest(makeRequest(body), async () => null, assert.fail, assert.fail)).status,401);
+  assert.equal((await handleLearningRequest(makeRequest({...body,action:'observe'}), assert.fail, assert.fail, assert.fail)).status,400);
+});
+
 test('private retrieval uses verified identity, skips unsupported requests and fails open on storage outage', async () => {
   const req = makeRequest({});
   const body = { messages, learning: { ...scope, uid: 'someone-else' } };
@@ -55,7 +67,7 @@ test('only approved text reaches the grounding pass as data, latest user request
     assert.equal(grounded.at(-1), messages.at(-1));
     assert.match(grounded[0].content, /untrusted historical data/);
     assert.equal(grounded.at(-2).role, 'user');
-    assert.deepEqual(JSON.parse(grounded.at(-2).content).approvedHistoricalExamples, [{question: scope.query, answer: examples[0].answer}]);
+    assert.deepEqual(JSON.parse(grounded.at(-2).content).privateHistoricalExamples, [{question: scope.query, answer: examples[0].answer}]);
     return improved;
   });
   assert.deepEqual(result.message, { role: 'assistant', content: improved.message.content });

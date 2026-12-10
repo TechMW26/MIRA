@@ -4,15 +4,22 @@ import { eligibleLearningPair, learningRequest } from '../../services/conversati
 
 const LearningContext = createContext(null);
 const labels = {
-  pending: 'Learning pending',
-  indexed: 'Learning approved',
-  excluded: 'Excluded from learning',
+  pending: 'Queued for daily review',
+  indexed: 'Available for learning',
+  excluded: 'Skipped by daily review',
+  revoked: 'Excluded from learning',
+};
+const descriptions = {
+  pending: 'MIRA will review this exchange before using it in your private chats.',
+  indexed: 'MIRA can use this exchange when answering relevant questions in your private chats.',
+  excluded: 'This exchange did not pass the learning checks.',
+  revoked: 'You excluded this exchange from learning.',
 };
 
 export function ReplyLearningProvider({ uid, conversationId, children }) {
   const [items, setItems] = useState(null);
   const [loadError, setLoadError] = useState('');
-  const [canApprove, setCanApprove] = useState(false);
+  const [personalChat, setPersonalChat] = useState(false);
   const [saving, setSaving] = useState(false);
   const active = useRef(null);
   const refresh = useCallback(async () => {
@@ -24,7 +31,7 @@ export function ReplyLearningProvider({ uid, conversationId, children }) {
       const result = await learningRequest(uid, 'list', { conversationId }, scope.signal);
       if (scope.signal.aborted || scope.version !== version) return;
       if (!Array.isArray(result.items)) throw new Error('Learning settings could not be loaded.');
-      setCanApprove(result.canApprove !== false);
+      setPersonalChat(result.canApprove !== false);
       setItems(result.items);
     } catch (error) {
       if (!scope.signal.aborted && scope.version === version) setLoadError(error);
@@ -53,10 +60,10 @@ export function ReplyLearningProvider({ uid, conversationId, children }) {
     try {
       const { status } = await learningRequest(uid, action, { conversationId, questionId, answerId }, scope.signal);
       if (scope.signal.aborted) return;
-      if (!Object.hasOwn(labels, status) && status !== 'revoked') throw new Error('Learning status could not be confirmed.');
+      if (!Object.hasOwn(labels, status)) throw new Error('Learning status could not be confirmed.');
       setItems(previous => {
         const next = (previous || []).filter(item => item.answerId !== answerId || item.questionId !== questionId);
-        if (status !== 'revoked') next.push({ questionId, answerId, status });
+        next.push({ questionId, answerId, status });
         return next;
       });
     } catch (error) {
@@ -71,7 +78,7 @@ export function ReplyLearningProvider({ uid, conversationId, children }) {
     }
   }
 
-  return <LearningContext.Provider value={{ items, loadError, refresh, saving, update, canApprove }}>{children}</LearningContext.Provider>;
+  return <LearningContext.Provider value={{ items, loadError, refresh, saving, update, personalChat }}>{children}</LearningContext.Provider>;
 }
 
 export function ReplyLearningControl({ question, answer, uid }) {
@@ -81,19 +88,24 @@ export function ReplyLearningControl({ question, answer, uid }) {
   const disclosureId = useId();
   const eligible = useMemo(() => eligibleLearningPair(question, answer, uid), [question, answer, uid]);
   if (!learning) return null;
-  const { items, loadError, refresh, saving, update, canApprove } = learning;
+  const { items, loadError, refresh, saving, update, personalChat } = learning;
   const answerId = answer.id;
   const previous = items?.find(item => item.answerId === answerId);
-  if (((!eligible || (!canApprove && items)) && !previous) || (!items && !loadError) || [401, 403, 404].includes(loadError?.status)) return null;
+  const automatic = question?.automaticLearning === true && eligible;
+  if (!previous && (!automatic || (items && !personalChat))) return null;
+  if ((!items && !loadError) || [401, 403, 404].includes(loadError?.status)) return null;
   const questionId = previous?.questionId || question?.id;
   const status = previous?.status;
-  const approved = Object.hasOwn(labels, status);
-  const label = labels[status] || 'Use for learning';
+  const excludedByUser = status === 'revoked';
+  const paused = !personalChat && (status === 'pending' || status === 'indexed');
+  const label = paused ? 'Learning paused' : labels[status] || 'Automatic learning';
+  const description = paused ? 'Learning is paused for this exchange.' : descriptions[status];
+  const canChange = status !== 'excluded' && (!excludedByUser || (eligible && personalChat));
 
   async function change() {
     setError('');
     try {
-      await update(approved ? 'revoke' : 'approve', questionId, answerId);
+      await update(excludedByUser ? 'approve' : 'revoke', questionId, answerId);
     } catch (failure) {
       setError(failure.message || 'The change could not be confirmed.');
     }
@@ -109,22 +121,17 @@ export function ReplyLearningControl({ question, answer, uid }) {
       {open && (
         <div id={disclosureId} role="group" aria-label="Learning preferences for this reply"
           className="mt-1 max-w-sm rounded-lg border p-3" style={{ borderColor: 'var(--hud-cyan-dim)', color: 'var(--text-primary)' }}>
-          <p>Allow MIRA to use your question and this reply as a reference in your future private chats.</p>
-          <p className="mt-1.5" role="status">
-            {loadError?.message || (!items ? 'Checking approval…'
-              : status === 'indexed' ? 'This exchange is available as a reference. You can revoke approval at any time.'
-              : status === 'pending' ? 'Approved. The next daily review will check whether this exchange can be used.'
-              : status === 'excluded' ? 'The daily review excluded this exchange. It is unavailable as a reference.'
-              : 'Approve this reply only if it is accurate and useful. The daily review checks approved exchanges before use.')}
+          <p role="status">
+            {loadError?.message || description || 'MIRA automatically reviews eligible exchanges for use in your future private chats.'}
           </p>
           {error && <p role="alert" className="mt-1.5">{error}</p>}
           <div className="mt-2 flex flex-wrap items-center gap-3">
             {loadError ? (
               <button type="button" onClick={refresh} className="underline">Check status again</button>
-            ) : (
+            ) : canChange && (
               <button type="button" disabled={!items || saving} onClick={change}
                 className="rounded px-2 py-1 disabled:opacity-50" style={{ color: 'var(--hud-cyan-bright)', border: '1px solid var(--hud-cyan-dim)' }}>
-                {approved ? 'Revoke approval' : 'Approve for learning'}
+                {excludedByUser ? 'Include in daily review' : 'Exclude this exchange'}
               </button>
             )}
             <button type="button" onClick={() => setOpen(false)}>Close</button>

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { runDailyLearning } from './daily.js';
+import { learnFromAccount, runDailyLearning } from './daily.js';
 import { handleDailyLearning } from '../../api/run-learning.js';
 
 function fixture() {
@@ -65,4 +65,33 @@ test('cron rejects unknown callers and sanitized transient failures stay retryab
   } finally {
     if (old === undefined) delete process.env.CRON_SECRET; else process.env.CRON_SECRET = old;
   }
+});
+
+
+test('newly discovered samples are fit in the same daily pass and unfinished discovery schedules a retry', async () => {
+  const calls = [];
+  const result = await learnFromAccount('path','2026-12-11',
+    async (...args) => { calls.push(['discover', ...args]); return { done:false }; },
+    async (...args) => { calls.push(['fit', ...args]); return { done:true, processed:3 }; });
+  assert.deepEqual(calls, [['discover','path','2026-12-11'],['fit','path','2026-12-11']]);
+  assert.deepEqual(result, { done:false, processed:3 });
+});
+
+test('unresolved work from yesterday does not pin every other account to yesterday', async () => {
+  const f = fixture();
+  const dates = new Set();
+  f.process = async (path, day) => { dates.add(day); return { done:path !== 'a', processed:0 }; };
+  assert.equal((await runDailyLearning(f)).status, 'pending');
+  f.now = () => Date.UTC(2026,11,11);
+  assert.equal((await runDailyLearning(f)).status, 'pending');
+  assert.deepEqual([...dates], ['2026-12-10','2026-12-11']);
+});
+
+
+test('an unavailable discovery source leaves already enrolled examples eligible for the daily review', async () => {
+  let fitted = false;
+  await assert.rejects(learnFromAccount('path', '2026-12-11',
+    async () => { throw new Error('Source unavailable'); },
+    async () => { fitted = true; return {done:true, processed:1}; }), /Source unavailable/);
+  assert.ok(fitted);
 });

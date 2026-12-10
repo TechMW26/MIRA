@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { list } from '@vercel/blob';
 import { changeRecord, readRecord } from '../scheduler/store.js';
 import { ACCOUNT_PREFIX, processAccount } from './store.js';
+import { discoverAccount } from './discovery.js';
 
 const CONTROL = 'learning/v1/daily-progress';
 const LEASE_MS = 4 * 60_000;
@@ -12,10 +13,21 @@ async function accountPage(cursor) {
   return { paths: page.blobs.map(blob => blob.pathname), next: page.hasMore ? page.cursor : null };
 }
 
+export async function learnFromAccount(path, day, discover = discoverAccount, fit = processAccount) {
+  let discovered, discoveryError;
+  try { discovered = await discover(path, day); }
+  catch (error) { discoveryError = error; }
+  // A temporarily unreadable question must not block validation of this
+  // owner's other examples. Both operations verify the account independently.
+  const result = await fit(path, day);
+  if (discoveryError) throw discoveryError;
+  return { ...result, done: discovered.done && result.done };
+}
+
 // The timer polls so larger installations and interrupted daily runs can resume.
 // Per-owner checkpoints make duplicate invocations and retried pages idempotent.
 export async function runDailyLearning({ change = changeRecord, read = readRecord, listPage = accountPage,
-  process = processAccount, now = Date.now } = {}) {
+  process = learnFromAccount, now = Date.now } = {}) {
   const today = new Date(now()).toISOString().slice(0, 10);
   const saved = (await read(CONTROL)).value;
   if (saved?.completedDay >= today) return { status: 'complete', processed: 0, errors: 0 };
@@ -23,7 +35,12 @@ export async function runDailyLearning({ change = changeRecord, read = readRecor
   const state = await change(CONTROL, previous => {
     if (previous?.completedDay >= today) return { reply: { status: 'complete' } };
     if (previous?.leaseUntil > now()) return { reply: { status: 'busy' } };
-    const value = { ...previous, day: previous?.day || today, lease, leaseUntil: now() + LEASE_MS };
+    const sameDay = previous?.day === today;
+    // Keep advancing through a large account list at midnight. A fresh pass
+    // also visits its prefix so accounts on either side receive today's work.
+    const cursor = previous?.cursor || null;
+    const value = { ...previous, day: today, cursor,
+      anotherPass: sameDay ? previous.anotherPass : Boolean(cursor), lease, leaseUntil: now() + LEASE_MS };
     return { value, reply: value };
   });
   if (!state.lease) return { ...state, processed: 0, errors: 0 };

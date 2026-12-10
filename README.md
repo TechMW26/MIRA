@@ -114,10 +114,10 @@ Alternatively, configure `MIRA_BROWSER_MCP_URL`, `MIRA_BROWSER_MCP_TOKEN`, and `
 
 Returned page structure, accessibility information, links, metadata, and source are normalized into an `MCP CHROME WEBSITE DOCUMENTATION` block before the selected model continues. The legacy scraper panel and `/api/scrape` endpoint are intentionally removed.
 
-### Daily learning from approved conversations
+### Automatic daily learning
 
-In a personal chat, use the learning control on a completed MIRA reply to approve its question and answer. Approval queues that exchange for the next daily run. The same control shows its status and lets you withdraw approval. Each account has a separate encrypted index.
+With **Profile → Preferences → Adaptive learning** enabled (the default), new text exchanges in personal chats enter daily review automatically. MIRA checks the saved messages, ownership, completion and sensitivity. For an eligible pair, MIRA Fast evaluates whether the answer is accurate, useful and supported. An unavailable reviewer leaves the pair pending. Passing examples enter that account’s encrypted vector index and can inform future private answers.
 
-The server checks the original messages, ownership and completion before indexing. It filters sensitive material, stale information, tool output and incomplete exchanges. Edits invalidate the approval. A daily job fits a sparse text-vector retrieval model to eligible examples. When a new personal chat has a relevant question, MIRA can use matching examples in a final, tool-free answer. Scheduled tasks, shared projects and Talio workplace chats are outside this flow. The underlying chat models retain their provider-managed weights.
+Use **Exclude this exchange** under a reply to withdraw it. Exclusions persist across daily runs. Turning off **Adaptive learning** pauses automatic collection and retrieval. Previously approved examples retain their status. Automatic collection starts with new turns, including new turns in existing personal chats. It skips earlier untagged history, shared projects and Talio workplace content.
 
-Vercel invokes `/api/run-learning` every 15 minutes to process or resume one daily run per UTC date. The job uses `CRON_SECRET`, `MIRA_AUTH_SECRET`, `BLOB_READ_WRITE_TOKEN` and the existing Firebase database configuration. Chat continues normally when the index is empty or unavailable.
+Vercel calls `/api/run-learning` every 15 minutes to process or resume a daily run per UTC date. The worker uses `CRON_SECRET`, `MIRA_AUTH_SECRET`, `BLOB_READ_WRITE_TOKEN`, the existing Firebase configuration and the server-side `SCRIPT_NINJA_KEY`. Chat can continue while background enrollment or review retries.

@@ -384,7 +384,7 @@ export default function SettingsModal({ onClose }) {
               }}>Stop and revoke approval</button>
               {computerStatus && <p role="status" className="text-xs">{computerStatus}</p>}
             </div>}
-            <ToggleRow label="Adaptive learning" desc="Learn only explicit response-style feedback on this device" value={preferences.adaptiveLearning} onChange={(v) => setPreferences((p) => ({ ...p, adaptiveLearning: v }))} />
+            <ToggleRow label="Adaptive learning" desc="Learn from eligible replies in your private chats each day and remember your response-style feedback on this device" value={preferences.adaptiveLearning} onChange={(v) => setPreferences((p) => ({ ...p, adaptiveLearning: v }))} />
             <div className="glass-subtle rounded-2xl p-5">
               <div className="flex items-start justify-between gap-4">
                 <div className="flex gap-3">

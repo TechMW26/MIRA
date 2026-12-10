@@ -81,6 +81,7 @@ import {
   toLegacyBrowserRequest,
 } from '../services/toolControl';
 import { executeHostTool } from '../services/toolExecutor';
+import { learningEnrollment } from '../services/learningEnrollment.js';
 import { markWorkplaceChat, isWorkplaceChat } from '../services/workplacePrivacy.js';
 import { parseClarification, nextClarification, clarificationExchanges, formatClarification, resolveClarificationReply, clarificationReplyContext } from '../services/clarification.js';
 import {
@@ -1838,14 +1839,19 @@ export default function useChat() {
         if (replaceMessageId) {
           await updateMessage(convId, replaceMessageId, {
               content: displayContent,
+              automaticLearning: null,
               type: 'text',
               ...(options.promptContent ? { promptContent: options.promptContent } : { promptContent: null }),
               ...(options.webPage ? { webPage: options.webPage } : { webPage: null }),
               ...(attachmentData.length > 0 ? { attachments: attachmentData } : { attachments: null }),
             });
         } else {
-          await addMessage(convId, {
+          const automaticLearning = adaptiveLearningEnabled && !activeProjectId && !currentConversation?.projectId
+            && currentConversation?.learningVisibility !== 'excluded' && !desktopWorkspaceRequest.active
+            && !options.voice && !options.webPage && !options.promptContent && !options.taskRequested && !attachmentData.length;
+          const questionId = await addMessage(convId, {
               role: 'user',
+              ...(automaticLearning ? { automaticLearning: true } : {}),
               content: displayContent,
               type: 'text',
               timestamp: userTimestamp,
@@ -1855,6 +1861,7 @@ export default function useChat() {
               ...(attachmentData.length > 0 ? { attachments: attachmentData } : {}),
               author: messageAuthor,
             });
+          if (automaticLearning) void learningEnrollment.enqueue(user.uid, convId, questionId);
         }
         if (!isCurrentRun()) return;
         assistantMsgId = await writeAssistant();
@@ -2539,7 +2546,7 @@ export default function useChat() {
               images,
               {
                 desktopCoding: desktopWorkspaceRequest.active,
-                learning: user?.uid && !activeProjectId && !currentConversation?.projectId && !isActingForAnotherUser
+                learning: adaptiveLearningEnabled && user?.uid && !activeProjectId && !currentConversation?.projectId && !isActingForAnotherUser
                   && !isWorkplaceChat(convId) && !directConversation && !options.voice && !desktopWorkspaceRequest.active
                   && !attachmentData.length && !options.promptContent && !options.webPage && !requestedDocumentFormat
                   && !pendingQuestion && !wantsImageGeneration && !wantsVideoGeneration
