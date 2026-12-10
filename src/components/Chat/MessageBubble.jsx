@@ -1166,7 +1166,8 @@ function MessageBubble({ message, learningEnabled = false, precedingMessage, isL
                 />
               )}
               {!message.isStreaming && (
-                <MessageReferenceMedia key={message.id} message={message} onLoadReferenceMedia={onLoadReferenceMedia} />
+                <MessageReferenceMedia key={message.streamCompletedAt || message.content} message={message} precedingMessage={precedingMessage}
+                  isLatest={isLast} onLoadReferenceMedia={onLoadReferenceMedia} />
               )}
               {!message.isStreaming && Array.isArray(message.workspaceChanges) && message.workspaceChanges.length > 0 && (
                 <WorkspaceChangeActions changes={message.workspaceChanges} />

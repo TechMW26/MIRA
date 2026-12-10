@@ -1,8 +1,8 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import { Play, ExternalLink, X, ImageIcon, Newspaper } from 'lucide-react';
-import { canLoadCitedMedia, extractCitedReferenceUrls, referenceMediaItems } from '../../services/referenceMedia.js';
-import { MEDIA_TARGET } from '../../services/publisherMedia.js';
+import { extractCitedReferenceUrls, referenceMediaItems } from '../../services/referenceMedia.js';
+import { allowsReferenceLookup, REFERENCE_RETRY_DELAY, referenceShortfalls, shouldDiscoverReferences } from '../../services/referenceDiscovery.js';
 
 const sectionLabels = { video: 'Videos', image: 'Images', article: 'Articles and sources' };
 
@@ -108,64 +108,110 @@ export default function RelatedMedia({ media }) {
   );
 }
 
-// Saved answers can acquire previews on demand without replaying the conversation.
-export function MessageReferenceMedia({ message, onLoadReferenceMedia }) {
-  const saved = message.media;
-  const [citationUrls, setCitationUrls] = useState([]);
-  const [lookup, setLookup] = useState({ status: 'idle' });
-  const inFlight = useRef(false);
-  const media = lookup.media || saved;
-  const categories = ['images', 'videos', 'articles'];
-  const shortfalls = categories.filter(kind => (media?.[kind]?.length || 0) < MEDIA_TARGET);
-  const hasReferences = categories.some(kind => media?.[kind]?.length);
-  const eligible = Boolean(onLoadReferenceMedia && message.id && canLoadCitedMedia(message) && shortfalls.length);
-  const requestVersion = useRef(0);
-  useEffect(() => {
-    inFlight.current = false;
-    setLookup({ status: 'idle' });
-    return () => { requestVersion.current++; };
-  }, [message.id, message.content]);
+export function MessageReferenceMedia({ message, precedingMessage, isLatest, onLoadReferenceMedia }) {
+  const [urls, setUrls] = useState([]);
+  const [status, setStatus] = useState('idle');
+  const [retryPass, setRetryPass] = useState(0);
+  const [online, setOnline] = useState(() => globalThis.navigator?.onLine !== false);
+  const [visible, setVisible] = useState(false);
+  const element = useRef(null);
+  const request = useRef(null);
+  const attempted = useRef(false);
+  const media = message.media;
+  const shortfalls = referenceShortfalls(media);
+  const eligible = Boolean(onLoadReferenceMedia && message.id && shortfalls.length && allowsReferenceLookup(message, precedingMessage));
+  const articleUrls = JSON.stringify(Array.isArray(media?.articles) ? media.articles.map(article => article?.url) : []);
+  const auto = eligible && shouldDiscoverReferences(message, precedingMessage);
+
   useEffect(() => {
     let current = true;
-    setCitationUrls([]);
     if (eligible) {
-      extractCitedReferenceUrls(message).then(urls => {
-        if (current) setCitationUrls(urls);
-      }).catch(() => {});
+      // Depend only on citation inputs. Live database snapshots replace the
+      // enclosing message object even when its text and links are unchanged.
+      const source = { role: 'assistant', content: message.content, media: { articles: JSON.parse(articleUrls).map(url => ({ url })) } };
+      extractCitedReferenceUrls(source).then(result => { if (current) setUrls(result); }).catch(() => {});
     }
     return () => { current = false; };
-  }, [eligible, message.id, message.content, saved]);
+  }, [eligible, message.content, articleUrls]);
 
-  async function load() {
-    if (!eligible || !citationUrls.length || inFlight.current) return;
-    const version = requestVersion.current;
-    inFlight.current = true;
-    setLookup({ status: 'loading' });
+  useEffect(() => {
+    if (!eligible || !urls.length) return;
+    setOnline(navigator.onLine !== false);
+    const reconnect = () => { attempted.current = false; setStatus('idle'); setOnline(true); };
+    const disconnect = () => { request.current?.abort(); request.current = null; setOnline(false); };
+    window.addEventListener('online', reconnect);
+    window.addEventListener('offline', disconnect);
+    return () => {
+      window.removeEventListener('online', reconnect);
+      window.removeEventListener('offline', disconnect);
+    };
+  }, [eligible, urls.length]);
+
+  useEffect(() => {
+    if (!eligible || !urls.length || isLatest || visible || !element.current) return;
+    if (typeof IntersectionObserver !== 'function') { setVisible(true); return; }
+    // A long reopened chat searches its visible research turns first. Older
+    // galleries start as the reader reaches them, without a click.
+    const observer = new IntersectionObserver(entries => {
+      if (entries.some(entry => entry.isIntersecting)) { setVisible(true); observer.disconnect(); }
+    }, { rootMargin: '240px' });
+    observer.observe(element.current);
+    return () => observer.disconnect();
+  }, [eligible, urls.length, isLatest, visible]);
+
+  useEffect(() => () => { request.current?.abort(); request.current = null; }, [eligible, onLoadReferenceMedia, message.content]);
+
+  const load = useCallback(async (automatic) => {
+    if (!eligible || !online || !urls.length || request.current || (automatic && attempted.current)) return;
+    attempted.current = true;
+    const controller = new AbortController();
+    request.current = controller;
+    setStatus('loading');
     try {
-      const updated = await onLoadReferenceMedia(message.id, citationUrls);
-      if (version === requestVersion.current) setLookup({ media: updated, status: 'loaded' });
-    } catch {
-      if (version === requestVersion.current) setLookup({ status: 'error' });
+      const updated = await onLoadReferenceMedia(message.id, urls, { automatic, signal: controller.signal });
+      if (!controller.signal.aborted) setStatus(updated?.discoveryRetryAt > Date.now() ? 'error' : 'done');
+    } catch (error) {
+      if (!controller.signal.aborted) setStatus(error?.name === 'AbortError' ? 'idle' : 'error');
     } finally {
-      if (version === requestVersion.current) inFlight.current = false;
+      if (request.current === controller) request.current = null;
     }
-  }
+  }, [eligible, online, urls, onLoadReferenceMedia, message.id]);
+
+  useEffect(() => {
+    if (auto && (isLatest || visible)) void load(true);
+  }, [auto, isLatest, visible, load, retryPass]);
+
+  // If the provider was temporarily unavailable, retry once while the reader
+  // stays here. The saved retry time also applies when this chat is reopened.
+  useEffect(() => {
+    if (!online || !eligible || !(isLatest || visible) || retryPass || media?.discoveryVersion) return;
+    if (!media?.discoveryRetryAt && status !== 'error') return;
+    const delay = media?.discoveryRetryAt ? Math.max(0, media.discoveryRetryAt - Date.now()) : REFERENCE_RETRY_DELAY;
+    const timer = setTimeout(() => { attempted.current = false; setRetryPass(1); }, delay + 1);
+    return () => clearTimeout(timer);
+  }, [online, eligible, isLatest, visible, media?.discoveryVersion, media?.discoveryRetryAt, status, retryPass]);
+
+  const loading = online && status === 'loading';
+  const incomplete = status === 'error' || Boolean(media?.discoveryRetryAt);
+  const finished = Boolean(media?.discoveryVersion) || status === 'done';
   return (
-    <>
+    <div ref={element}>
       <RelatedMedia media={media} />
-      {eligible && citationUrls.length > 0 && (
+      {eligible && urls.length > 0 && (
         <div className="not-prose mt-2 text-xs" style={{ color: 'var(--text-secondary)' }}>
-          {(lookup.status === 'loaded' || media?.galleryVersion === 2) && (
-            <p role="status">The sources yielded {shortfalls.map(kind => `${media?.[kind]?.length || 0} ${media?.[kind]?.length === 1 ? kind.slice(0, -1) : kind}`).join(', ')}.</p>
+          {loading ? <p role="status">Finding photos, videos and sources…</p>
+            : !online ? <p role="status">Reference search is offline.</p>
+            : incomplete ? <p role="status">Some reference sources could not be reached.</p>
+            : finished ? <p role="status">Found {shortfalls.map(kind => `${referenceMediaItems(media?.[kind], kind.slice(0, -1)).length} ${kind}`).join(', ')} from the available sources.</p> : null}
+          {!loading && online && (!auto || attempted.current) && (
+            <button type="button" onClick={() => load(false)}
+              className="inline-flex min-h-9 items-center gap-1.5 rounded px-1 font-medium underline underline-offset-4 hover:opacity-85">
+              <ImageIcon aria-hidden="true" size={14} />
+              {incomplete ? 'Retry reference search' : finished ? 'Search again' : 'Load reference media'}
+            </button>
           )}
-          {lookup.status === 'error' && <span role="status">The cited media could not be loaded. </span>}
-          <button type="button" onClick={load} disabled={lookup.status === 'loading'}
-            className="inline-flex min-h-9 items-center gap-1.5 rounded px-1 font-medium underline underline-offset-4 hover:opacity-85">
-            <ImageIcon aria-hidden="true" size={14} />
-            {lookup.status === 'loading' ? 'Loading reference media…' : lookup.status === 'error' ? 'Retry media lookup' : hasReferences ? 'Find more references' : 'Load reference media'}
-          </button>
         </div>
       )}
-    </>
+    </div>
   );
 }

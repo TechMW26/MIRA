@@ -1,5 +1,5 @@
 import { validatePublicHttpUrl } from './publicWebUrl.js';
-import { expandCompoundWords, normalizeSearchValue } from './searchRelevance.js';
+import { expandCompoundWords, hasMatchingPublisher, normalizeSearchValue } from './searchRelevance.js';
 
 function decode(value = '') {
   return String(value).replace(/&amp;/gi, '&').replace(/&quot;/gi, '"').replace(/&#39;|&apos;/gi, "'")
@@ -66,13 +66,13 @@ export function extractPublisherMedia(html = '', page = {}, anchor = '') {
   const images = new Map();
   const videos = new Map();
   const words = normalizeSearchValue(expandCompoundWords(anchor)).split(' ').filter(w => w.length > 1 && !/^(?:the|of|to|by|in|for|on|with|and|is|an|what|about|show|please|images?|videos?|pictures?|photos?|site)$/.test(w));
-  const relevant = (value) => {
+  const relevant = (value, requireName = false) => {
     const normalized = normalizeSearchValue(expandCompoundWords(value));
     if (!words.length) return Boolean(normalized);
     const tokens = new Set(normalized.split(' '));
     if (words.every(w => tokens.has(w))) return true;
     if (words.length > 1 && normalized.replace(/\s/g, '').includes(words.join(''))) return true;
-    return words.length > 2 && words.filter(w => tokens.has(w)).length >= Math.ceil(words.length * 0.6);
+    return !requireName && words.length > 2 && words.filter(w => tokens.has(w)).length >= Math.ceil(words.length * 0.6);
   };
   const markup = doc.replace(/<!--[\s\S]*?-->|<(script|style|nav|footer)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, '');
   const meta = Object.create(null);
@@ -81,7 +81,9 @@ export function extractPublisherMedia(html = '', page = {}, anchor = '') {
     if (a.content) meta[(a.property || a.name || '').toLowerCase()] ??= a.content;
   }
   const pageTitle = String(meta['og:title'] || page.title || '').slice(0, 200);
-  function addImage(raw, caption, declared = false) {
+  const namedPublisher = Boolean(anchor && hasMatchingPublisher([page], anchor));
+  const peoplePage = namedPublisher && /\/(?:team|people|leadership|founders?)(?:[/-]|$)/i.test(new URL(source).pathname);
+  function addImage(raw, caption, declared = false, figure = false, linkedCard = false) {
     const url = publicMediaUrl(raw, source);
     if (!url) return;
     const path = new URL(url);
@@ -100,13 +102,18 @@ export function extractPublisherMedia(html = '', page = {}, anchor = '') {
       || /\.(?:js|css|svg)$/i.test(filename)) return;
     const genericPreview = /(?:^|\/)(?:og[-_]?image|opengraph[-_]?image|social[-_](?:card|share|preview))\b/i.test(filename);
     if (genericPreview && new URL(identity).hostname !== new URL(source).hostname) return;
-    const match = relevant(text);
-    if (!match && !(declared && relevant(pageTitle))) return;
-    const score = match ? (declared ? 3 : 4) : 1;
+    // An image-only link to another page is often a navigation or brand
+    // tile. A partial company-name match alone cannot identify it as a photo.
+    const match = relevant(text, linkedCard || /\b(?:group|company|corporation|association)\s*$/i.test(anchor));
+    // A captioned editorial photo on the entity's own site can depict a
+    // person or event whose caption does not repeat the publisher's name.
+    const publisherFigure = namedPublisher && figure && /[\p{L}]{3}/u.test(caption) && !/^(?:photo|image|figure|slide|picture)(?:\s*\d+)?$/i.test(caption.trim());
+    if (!match && !publisherFigure && !(declared && relevant(pageTitle))) return;
+    const score = publisherFigure ? 5 : match ? (declared ? 3 : 4) : 1;
     if ((images.get(identity)?.score || 0) >= score) return;
     images.set(identity, {
       score, genericPreview,
-      item: { url, thumbnail: url, title: (caption || pageTitle).slice(0, 200), source, confidence: match ? 1 : 0.8 },
+      item: { url, thumbnail: url, title: (caption || pageTitle).slice(0, 200), source, confidence: match || publisherFigure ? 1 : 0.8 },
     });
   }
   function addVideo(raw, caption, thumbnail, declared = false) {
@@ -116,6 +123,11 @@ export function extractPublisherMedia(html = '', page = {}, anchor = '') {
   }
   addImage(meta['og:image:secure_url'] || meta['og:image'] || meta['twitter:image'], meta['og:image:alt'] || pageTitle, true);
   addVideo(meta['og:video:secure_url'] || meta['og:video:url'] || meta['og:video'], pageTitle, meta['og:image'], true);
+  const linkedCards = new Set();
+  for (const link of markup.matchAll(/<a\b([^>]*)>\s*(<img\b[^>]*>)\s*<\/a>/gi)) {
+    const href = publicMediaUrl(attributes('<a ' + link[1] + '>').href, source);
+    if (href && !/\.(?:avif|gif|jpe?g|png|webp)$/i.test(new URL(href).pathname)) linkedCards.add(link[2]);
+  }
   const figureCaptions = new Map();
   for (const [figure] of markup.matchAll(/<figure\b[^>]*>[\s\S]*?<\/figure>/gi)) {
     const caption = figure.match(/<figcaption\b[^>]*>([\s\S]*?)<\/figcaption>/i)?.[1];
@@ -123,14 +135,20 @@ export function extractPublisherMedia(html = '', page = {}, anchor = '') {
       figureCaptions.set(tag, decode(caption.replace(/<[^>]*>/g, ' ')));
     }
   }
-  for (const [tag] of markup.matchAll(/<(?:iframe|img|video)\b[^>]*>/gi)) {
+  for (const match of markup.matchAll(/<(?:iframe|img|video)\b[^>]*>/gi)) {
+    const tag = match[0];
     const a = attributes(tag);
     if (tag.toLowerCase().startsWith('<img')) {
       if (Number.parseInt(a.width, 10) < 50 || Number.parseInt(a.height, 10) < 40) continue;
       const srcset = a['data-srcset'] || a.srcset;
       const src = [a['data-src'], a['data-original'], a.src, srcset?.split(',').at(-1)?.trim().split(/\s+/)[0]].find(value => publicMediaUrl(value, source));
-      const caption = [a.alt || a.title, figureCaptions.get(tag)].filter(Boolean).join(' — ');
-      addImage(src, caption);
+      // Team directories also label portraits with an immediately following
+      // heading. Stop at the next text, image or link to avoid borrowing names.
+      const following = peoplePage && markup.slice(match.index + tag.length, match.index + tag.length + 900);
+      const heading = following && following.match(/^\s*(?:<\/?(?:div|span|figure|picture)\b[^>]*>\s*)*<h[2-5]\b[^>]*>([^<]{3,100})<\/h[2-5]>/i)?.[1];
+      const label = figureCaptions.get(tag) || (heading && decode(heading));
+      const caption = [a.alt || a.title, label].filter(Boolean).join(' — ');
+      addImage(src, caption, false, Boolean(label), linkedCards.has(tag));
     } else {
       addVideo(a.src, a.title || a['aria-label'] || figureCaptions.get(tag), a.poster);
     }

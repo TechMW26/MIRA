@@ -33,8 +33,12 @@ function publisherSections(html, source) {
   const origin = new URL(source).origin;
   const press = /\b(?:news|press|media)\b/i.test(new URL(source).pathname);
   for (const match of markup.matchAll(/<a\b[^>]*?\bhref=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a\s*>/gi)) {
-    const url = publicMediaUrl(match[1], source);
-    if (!url || url === source) continue;
+    const resolved = publicMediaUrl(match[1], source);
+    if (!resolved) continue;
+    const parsed = new URL(resolved);
+    parsed.hash = '';
+    const url = parsed.href;
+    if (url === source) continue;
     const title = match[2].replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
     if (new URL(url).origin !== origin) {
       if (press && /^(?:read more|read (?:the )?(?:full )?(?:story|article)|view coverage)$/i.test(title)) {
@@ -46,7 +50,7 @@ function publisherSections(html, source) {
     }
     if (!title || title.length > 120) continue;
     const path = new URL(url).pathname;
-    const priority = /\b(?:press|news|media|gallery|videos?)\b/i.test(path) ? 2
+    const priority = /\b(?:press|news|media|gallery|photos?|videos?|team|people|leadership|founders?)\b/i.test(path) ? 2
       : /\b(?:technology|research|solutions?|case-studies|products?|about|how-it-works)\b/i.test(path) ? 1 : 0;
     if (priority) links.set(url, { url, title, priority });
   }

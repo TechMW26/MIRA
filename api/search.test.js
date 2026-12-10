@@ -41,8 +41,62 @@ test('a sparse definition gallery keeps its first-party evidence and searches ag
   assert.equal(media.images[0].source, source);
   assert.equal(media.videos[0].source, source);
   assert.equal(media.videos[0].videoId, 'Uar9PYreEOQ');
-  const videoSearch = lookedUp.map(url => new URL(url)).find(url => url.pathname === '/results');
-  assert.match(videoSearch.searchParams.get('search_query'), /Glasspod .*transparent/i);
+  const queries = lookedUp.map(url => new URL(url)).filter(url => url.pathname === '/results')
+    .map(url => url.searchParams.get('search_query'));
+  assert.ok(queries.includes('"Glasspod"'));
+  assert.ok(queries.some(query => /Glasspod .*transparent/i.test(query)));
   assert.equal(media.videos.length, 1);
   assert.equal(media.images.length, 1);
+});
+
+test('automatically fills both sparse media categories with distinct on-topic references', async (t) => {
+  const { POST } = await import('./search.js');
+  const subject = 'Harbor Atlas';
+  const source = 'https://93.184.216.34/project';
+  const description = 'Harbor Atlas uses oceanography and bathymetry to map the coastline.';
+  const titles = Array.from({length: 12}, (_, i) => `Harbor Atlas "oceanography and bathymetry" survey ${i}`);
+  const video = (title, i) => ({videoRenderer: {
+    videoId: String(i).padStart(11, '0'), title: { runs: [{ text: title }] },
+  }});
+  const rows = [...titles.map(video), video(titles[0], 0), video('Unrelated tourist cruise', 99)];
+  const data = {contents: {twoColumnSearchResultsRenderer: {primaryContents: {sectionListRenderer: {
+    contents: [{itemSectionRenderer: {contents: rows}}],
+  }}}}};
+  const image = (title, i, url = `https://images.example.org/survey-${i}.jpg`) => {
+    const m = JSON.stringify({murl: url, purl: source, t: title}).replaceAll('"', '&quot;');
+    return `<a class="iusc" m="${m}"></a>`;
+  };
+  const fetched = [];
+  t.mock.method(globalThis, 'fetch', async input => {
+    const url = new URL(input);
+    fetched.push(url);
+    if (url.hostname === 'www.bing.com' && url.pathname === '/search') {
+      return new Response(`<rss><item><title>${subject}</title><link>${source}</link><description>${description}</description></item></rss>`);
+    }
+    if (url.pathname === '/images/search') return new Response([
+      image('Harbor Atlas company logo', 88), image('Unrelated cruise', 98),
+      image(titles[0], 0, 'http://127.0.0.1/photo.jpg'), ...titles.map((title, i) => image(title, i)),
+    ].join(''));
+    if (url.hostname === 'www.youtube.com') return new Response(`<script>var ytInitialData = ${JSON.stringify(data)};</script>`);
+    if (url.href === source) return new Response('<p>Article without any photos or videos.</p>', {headers: {'content-type': 'text/html'}});
+    return new Response('{}');
+  });
+  const run = async includeMedia => {
+    const response = await POST(new Request('https://itsmira.cloud/api/search', {
+      method:'POST', body:JSON.stringify({query:subject, definitionSubject:subject, anchor:subject, includeMedia}),
+    }));
+    assert.equal(response.status, 200);
+    return response.json();
+  };
+  const {media} = await run(true);
+  for (const key of ['images', 'videos']) {
+    assert.equal(media[key].length, 10);
+    assert.equal(new Set(media[key].map(item => item.url)).size, 10);
+    assert.ok(media[key].every(item => titles.includes(item.title) && item.source && item.relatedTo === source));
+  }
+  assert.ok(fetched.some(url => url.pathname === '/images/search'));
+  assert.ok(fetched.some(url => url.pathname === '/results' && url.searchParams.get('search_query') === '"' + subject + '"'));
+  fetched.length = 0;
+  await run(false);
+  assert.ok(fetched.every(url => !['/images/search', '/results', '/project'].includes(url.pathname)));
 });

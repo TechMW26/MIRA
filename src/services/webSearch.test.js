@@ -372,8 +372,66 @@ test('a private historical task goal never leaves the chat during gallery expans
   assert.deepEqual(await loadCitedMedia([url], undefined, privateGoal), {images:[],videos:[],articles:[]});
 });
 
+test('a ten-article review gallery uses the publicly corroborated company name for visual discovery', async t => {
+  const company = 'Mushroom World Group';
+  const official = 'https://mushroomworldgroup.com/';
+  const urls = [official, ...Array.from({ length: 9 }, (_, i) => `https://journal${i}.example/review`)];
+  const gallery = {
+    articles: urls.map(url => ({ url, title: `${company} employee reviews` })),
+    images: [], videos: [],
+  };
+  const images = Array.from({ length: 5 }, (_, i) => ({ url: `${official}photo-${i}.jpg`, source: official }));
+  const videos = Array.from({ length: 5 }, (_, i) => ({ url: `${official}video-${i}.mp4`, source: official }));
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', async (endpoint, options) => {
+    calls.push(endpoint);
+    const request = JSON.parse(options.body);
+    assert.equal(request.query, company);
+    assert.equal(request.anchor, company);
+    assert.equal(options.body.includes('private'), false);
+    return Response.json({
+      results: [{ url: official, title: company, snippet: 'Mushroom World Group publishes its company history, team and recent events.' }],
+      media: { images, videos },
+    });
+  });
+  const found = await loadCitedMedia(urls, undefined, 'Review our private notes about Mushroom World Group employee feedback', gallery);
+  assert.deepEqual(calls, ['/api/search']);
+  assert.deepEqual(found.images, images);
+  assert.deepEqual(found.videos, videos);
+});
+
+test('five existing images still trigger a search for missing videos and a failed discovery is retryable', async t => {
+  const source = 'https://beaconforge.net/';
+  const images = Array.from({ length: 5 }, (_, i) => ({ url: `${source}photo-${i}.jpg` }));
+  const video = { url: source + 'interview.mp4', source };
+  const requests = [];
+  t.mock.method(globalThis, 'fetch', async endpoint => {
+    requests.push(endpoint);
+    if (endpoint === '/api/search') return new Response(null, { status: 503 });
+    return Response.json({ pages: [{ url: source, accessStatus: 'ok', media: { videos: [video] } }] });
+  });
+  const found = await loadCitedMedia([source], undefined, 'BeaconForge', { images });
+  assert.deepEqual(requests, ['/api/search', '/api/crawl']);
+  assert.deepEqual(found.videos, [video]);
+  assert.equal(found.discoveryIncomplete, true);
+});
+
 test('media destinations and news feed redirects do not count as additional article sources', () => {
   const urls = ['https://youtu.be/rNvnTIHp7qI', 'https://example.org/image.webp', 'https://news.google.com/rss/articles/opaque', 'https://example.org/report'];
   const refs = referenceMediaForSearch({results:urls.map(url=>({url}))}, 'research');
   assert.deepEqual(refs.articles.map(item=>item.url), [urls[3]]);
+});
+
+test('a temporarily unavailable crawl keeps earlier photos and leaves the missing category retryable', async t => {
+  const source = 'https://beaconforge.net/';
+  const image = { url: source + 'kiln.jpg', source };
+  t.mock.method(globalThis, 'fetch', async endpoint => endpoint === '/api/crawl'
+    ? new Response(null, { status: 503 })
+    : Response.json({
+      results: [{ url: source, title: 'BeaconForge', snippet: 'BeaconForge makes industrial kilns for local studios.' }],
+      media: { images: [image] },
+    }));
+  const found = await loadCitedMedia([source], undefined, 'BeaconForge');
+  assert.deepEqual(found.images, [image]);
+  assert.equal(found.discoveryIncomplete, true);
 });

@@ -50,6 +50,12 @@ export function declinesWebResearch(text = '') {
   return /\b(?:(?:do not|don['’]t|never)\s+(?:search (?:the (?:web|internet)|online)|browse (?:the (?:web|internet)|online)|look (?:it|this|that) up)|without (?:searching|browsing)(?: online| the (?:web|internet))?|(?:no|skip) (?:web search|web research|internet research|browsing)|(?:move|step) away from (?:the )?facts|set (?:the )?(?:research|facts) aside)\b/i.test(text);
 }
 
+const onlySources = /\b(?:solely|strictly|only|exclusively) (?:on |use |using |from |to )?(?:(?:the|these|those|your|previous|above|existing|provided|cited|available) )+(?:findings|results|sources|articles|references|research|evidence)\b|\b(?:findings|results|sources|articles|references|research|evidence) (?:above )?(?:only|alone|exclusively)\b|\b(?:no|without) (?:a |any )?(?:new |more |further |additional )?(?:search(?:es|ing)?|browsing|lookups?|research)\b|\b(?:do not|don[’']t) (?:search|browse|look (?:it |this |that )?up)\b|\boffline\b/i;
+
+export function usesOnlyExistingSources(request) {
+  return onlySources.test(request || '');
+}
+
 export function decideRetrievalPolicy({
   researchDeclined = false,
   manualSearch = false,

@@ -1,3 +1,4 @@
+import { usesOnlyExistingSources } from './retrievalPolicy.js';
 import { canLoadCitedMedia, extractCitedReferenceUrls, publicCitationUrl } from './referenceMedia.js';
 import { cleanSearchEvidenceText } from './webSearch.js';
 
@@ -10,7 +11,6 @@ const actionRequest = /(?:^|[,;.!?]\s*|\b(?:and|then|to)\s+)(?:(?:can|could|woul
 const acknowledgment = /^(?:ok(?:ay)?|great|thanks|thank you|got it)[.!\s]*$/i;
 const failure = /^(?:sorry, something went wrong|i (?:couldn['’]t|could not) complete the tool request|the model returned an invalid tool call)\b/i;
 const usesResearch = text => !scopeChange.test(text) && !actionRequest.test(text) && (sourceReference.test(text) || ((subjectReference.test(text) || ellipticReference.test(text)) && !newSubject.test(text)));
-const onlySources = /\b(?:solely|strictly|only|exclusively) (?:on |use |using |from |to )?(?:(?:the|these|those|your|previous|above|existing|provided|cited|available) )+(?:findings|results|sources|articles|references|research|evidence)\b|\b(?:findings|results|sources|articles|references|research|evidence) (?:above )?(?:only|alone|exclusively)\b|\b(?:no|without) (?:a |any )?(?:new |more |further |additional )?(?:search(?:es|ing)?|browsing|lookups?|research)\b|\b(?:do not|don[’']t) (?:search|browse|look (?:it |this |that )?up)\b|\boffline\b/i;
 const normalizeRequest = text => String(text || '').replace(/\s+/g, ' ').trim().toLowerCase();
 
 // Only cross intervening acknowledgments or answers that themselves referred
@@ -42,7 +42,7 @@ export async function referencedResearch(request, history = []) {
         return { url, title: cleanSearchEvidenceText(card?.title, 240), snippet: cleanSearchEvidenceText(card?.snippet, 800), fromGallery: Boolean(card) };
       });
       const query = cleanSearchEvidenceText(answer.media?.query, 240);
-      const result = { query, sources, only: onlySources.test(request), history: [...exchange, ...followups] };
+      const result = { query, sources, only: usesOnlyExistingSources(request), history: [...exchange, ...followups] };
       // A synthesis can cite earlier cards without storing a new gallery.
       // Follow those citations back to their excerpts only within this thread
       // of dependent questions. Distinct citations establish a new source set.

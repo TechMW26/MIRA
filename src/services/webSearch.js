@@ -1,7 +1,9 @@
 import { diagnosticError, diagnosticLog, diagnosticWarn } from './diagnostics.js';
-import { distinctMedia, isArticleReference } from './publisherMedia.js';
+import { distinctMedia, isArticleReference, MEDIA_TARGET } from './publisherMedia.js';
+import { publicCitationUrl } from './referenceMedia.js';
 import {
   buildSearchQueryVariants,
+  matchedDefinitionName,
   extractSearchSubject,
   hasMatchingPublisher,
   normalizeSearchValue,
@@ -372,22 +374,56 @@ export async function crawlSearchResults(results = [], signal, { includeMedia = 
   }
 }
 
-// Old messages have citation URLs but no gallery. The user can retrieve just
-// those public pages without resending the conversation or regenerating text.
-export async function loadCitedMedia(urls, signal, publicQuery = '') {
-  const collections = [];
-  let readable = false;
-  // Historic task messages sometimes saved the private task goal in "query".
-  // Only search with a subject that can also be read from a public citation.
+function citedMediaSubject(urls, publicQuery, articles) {
+  // Historic task messages can have a private goal in "query". Only relay
+  // an exact name visible in the public citation itself.
   const candidate = typeof publicQuery === 'string' ? extractSearchSubject(publicQuery) : '';
   const name = normalizeSearchValue(candidate).replaceAll(' ', '');
   const confirmed = name.length >= 3 && /^[\p{L}\p{N}][\p{L}\p{M}\p{N} .'-]{0,99}$/u.test(candidate) && urls.some(value => {
     try {
       const url = new URL(value);
-      return normalizeSearchValue(url.hostname + ' ' + decodeURIComponent(url.pathname)).replaceAll(' ', '').includes(name);
+      return matchedDefinitionName(url.hostname, name) || matchedDefinitionName(decodeURIComponent(url.pathname), name);
     } catch { return false; }
   });
-  const subject = confirmed ? candidate : '';
+  if (confirmed) return candidate;
+
+  // For a saved research task such as a request for employee reviews, recover
+  // the publisher's public name from another cited site's title and its domain.
+  const publishers = new Set();
+  for (const url of urls) {
+    const label = new URL(url).hostname.replace(/^www\./, '').split('.')[0];
+    const key = normalizeSearchValue(label).replaceAll(' ', '');
+    if (key.length >= 3 && hasMatchingPublisher([{ url }], key)) publishers.add(key);
+  }
+  const allowed = new Set(urls);
+  const names = new Map();
+  for (const article of Array.isArray(articles) ? articles : []) {
+    const url = publicCitationUrl(article?.url);
+    if (!allowed.has(url)) continue;
+    const host = new URL(url).hostname.replace(/^www\./, '');
+    for (const key of publishers) {
+      if (hasMatchingPublisher([{ url }], key)) continue;
+      const publicName = matchedDefinitionName(String(article.title || '').slice(0, 240), key);
+      if (!publicName) continue;
+      const match = names.get(key) || { name: publicName, hosts: new Set() };
+      match.hosts.add(host);
+      names.set(key, match);
+    }
+  }
+  const [first, next] = [...names.values()].sort((a, b) => b.hosts.size - a.hosts.size);
+  return first && first.hosts.size > (next?.hosts.size || 0) ? first.name : '';
+}
+
+export async function loadCitedMedia(urls, signal, publicQuery = '', existing = {}) {
+  urls = [...new Set(urls.map(publicCitationUrl).filter(Boolean))];
+  const subject = citedMediaSubject(urls, publicQuery, existing?.articles);
+  const collections = [];
+  let readable = false;
+  let discoveryFailed = false;
+  function hasCoverage() {
+    const media = mergeReferenceMedia(existing, ...collections);
+    return Object.values(media).every(items => items.length >= MEDIA_TARGET);
+  }
   if (subject) {
     try {
       const found = await searchWeb({
@@ -395,22 +431,40 @@ export async function loadCitedMedia(urls, signal, publicQuery = '') {
       }, { signal, retryEmpty: false, attemptsPerQuery: 1 });
       const citedHosts = new Set(urls.map(url => new URL(url).hostname.replace(/^www\./, '')));
       if (found.results.some(result => citedHosts.has(new URL(result.url).hostname.replace(/^www\./, '')))) {
-        collections.push(found.media);
+        collections.push(referenceMediaForSearch(found, subject));
         readable = true;
       }
-    } catch { signal?.throwIfAborted(); }
+    } catch {
+      signal?.throwIfAborted();
+      discoveryFailed = true;
+    }
   }
-  for (let start = 0; start < urls.length; start += 5) {
+  for (let start = 0; start < urls.length && !hasCoverage(); start += 5) {
     signal?.throwIfAborted();
     const deadline = AbortSignal.timeout(25_000);
     const batchSignal = signal ? AbortSignal.any([signal, deadline]) : deadline;
-    const pages = await crawlSearchResults(urls.slice(start, start + 5).map(url => ({ url })), batchSignal, { includeMedia: true, anchor: subject });
+    let pages;
+    try {
+      pages = await crawlSearchResults(urls.slice(start, start + 5).map(url => ({ url })), batchSignal, { includeMedia: true, anchor: subject });
+    } catch (error) {
+      signal?.throwIfAborted();
+      if (deadline.aborted) {
+        discoveryFailed = true;
+        continue;
+      }
+      throw error;
+    }
+    // The crawl route returns a row for every requested URL, including
+    // restricted pages. An empty batch or a transient failure is retryable.
+    if (!pages.length || pages.some(page => page.status === 0 || RETRYABLE_STATUS.has(page.status)
+        || ['timed-out', 'rate-limited'].includes(page.accessStatus))) discoveryFailed = true;
     const available = pages.filter(page => page.accessStatus === 'ok');
     if (available.length) readable = true;
     collections.push(...available.map(page => page.media));
   }
-  if (!readable) throw new Error('The cited pages could not be reached. Please try again.');
-  return mergeReferenceMedia(...collections);
+  if (!readable && !hasCoverage()) throw new Error('The cited pages could not be reached. Please try again.');
+  const found = mergeReferenceMedia(...collections);
+  return discoveryFailed && !hasCoverage() ? { ...found, discoveryIncomplete: true } : found;
 }
 
 async function searchWebDeep(payload = {}, options = {}) {

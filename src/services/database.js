@@ -1,4 +1,5 @@
 import { learningEnrollment } from './learningEnrollment.js';
+import { canLoadCitedMedia } from './referenceMedia.js';
 import { readRememberedUser } from './authSessionStore.js';
 import { db } from '../config/firebase';
 import {
@@ -300,16 +301,37 @@ export async function updateStreamingReply(uid, convId, id, timestamp, patch) {
 
 // Compare and set the saved answer so a slow publisher cannot resurrect a
 // deleted message or overwrite an edit from another tab.
-export async function saveCitedMedia(convId, msgId, expectedContent, media, sessionSignal) {
+export async function saveCitedMedia(convId, msgId, message, updateMedia, sessionSignal, uid) {
   const signal = AbortSignal.any([sessionSignal, AbortSignal.timeout(12_000)]);
   const path = `messages/${convId}/${msgId}`;
-  const snapshot = await fetchFirebaseSnapshot(DATABASE_URL, path, { withEtag: true, signal });
-  const saved = snapshot.val();
-  if (deletedConversationIds.has(convId) || !snapshot.etag || saved?.role !== 'assistant'
-      || saved.isStreaming || saved.privateTalio || saved.content !== expectedContent) {
-    throw new Error('This answer changed. Reopen it to load its references.');
+  const assertScope = () => {
+    signal.throwIfAborted();
+    if (deletedConversationIds.has(convId) || activeReplyOwner() !== uid || isWorkplaceChat(convId)) {
+      throw new DOMException('The research turn is no longer available.', 'AbortError');
+    }
+  };
+  for (let attempt = 0; ; attempt++) {
+    assertScope();
+    const snapshot = await fetchFirebaseSnapshot(DATABASE_URL, path, { withEtag: true, signal });
+    const saved = snapshot.val();
+    if (!saved || !snapshot.etag || saved.timestamp !== message.timestamp) throw new Error('This answer changed.');
+    // Local delivery can show a terminal reply before the original streaming
+    // placeholder has been finalized on the server.
+    if (saved.isStreaming && message.streamCompletedAt && attempt < 4) {
+      await new Promise(resolve => setTimeout(resolve, 250 * (attempt + 1)));
+      continue;
+    }
+    if (!canLoadCitedMedia(saved) || saved.referenceLookup === 'off' || saved.content !== message.content
+        || saved.streamCompletedAt !== message.streamCompletedAt) throw new Error('This answer changed.');
+    assertScope();
+    const media = { ...updateMedia(saved.media || {}), discoveryUpdatedAt: Math.max(Date.now(), (saved.media?.discoveryUpdatedAt || 0) + 1) };
+    try {
+      await writeFirebaseValue(DATABASE_URL, path, { ...saved, media }, { ifMatch: snapshot.etag, signal });
+      return media;
+    } catch (error) {
+      if (error.status !== 412 || attempt >= 4) throw error;
+    }
   }
-  await writeFirebaseValue(DATABASE_URL, path, { ...saved, media }, { ifMatch: snapshot.etag, signal });
 }
 
 export async function deleteMessage(convId, msgId) {

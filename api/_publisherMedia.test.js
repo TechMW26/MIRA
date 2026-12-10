@@ -94,3 +94,15 @@ test('a citation without search terms omits background decorations and map tiles
   });
   assert.deepEqual(media.images.map(image => image.url), ['https://algaetree.in/map-of-installations.png', 'https://algaetree.in/pod.webp']);
 });
+
+test('finds named portraits on the exact publisher site, without attributing nearby names on other sites', () => {
+  const title = 'Harbor Atlas Group';
+  const html = '<a href="/harbor-atlas-films/"><img src="/tile.jpg" alt="Harbor Atlas Films"></a>' +
+    '<figure><img src="/launch.jpg"><figcaption>Opening the coastal office</figcaption></figure>' +
+    '<img src="/director.jpg"><div><h2>Jo Lee</h2></div>' +
+    '<img src="/random.jpg"><p>Unrelated content</p><h2>Another person</h2>' +
+    '<figure><img src="/tracking-pixel.jpg"><figcaption>Hidden tracker</figcaption></figure>';
+  const refs = extractPublisherMedia(html, {url:'https://harboratlasgroup.com/team/', title}, title);
+  assert.deepEqual(refs.images.map(item => item.title), ['Opening the coastal office', 'Jo Lee']);
+  assert.deepEqual(extractPublisherMedia(html, {url:'https://journal.example/team/', title}, title).images, []);
+});

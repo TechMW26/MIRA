@@ -62,6 +62,7 @@ import {
 import { currentPriceComparisonGap } from '../services/priceComparison.js';
 import { buildEvidenceFallbackAnswer, loadCitedMedia, mergeReferenceMedia, referenceMediaForSearch, searchWeb } from '../services/webSearch';
 import { extractCitedReferenceUrls, researchSourceUrl } from '../services/referenceMedia.js';
+import { allowsReferenceLookup, createReferenceLookupQueue, REFERENCE_DISCOVERY_VERSION, REFERENCE_RETRY_DELAY, shouldDiscoverReferences } from '../services/referenceDiscovery.js';
 import { referencedResearch, researchFollowupPrompt } from '../services/researchFollowup.js';
 import { hydrateResearchSources } from '../services/researchSourcePassages.js';
 import { formSearchQuery, modelSearchQuery } from '../services/searchQuery';
@@ -102,7 +103,7 @@ import {
   mergeRealtimeAssistantSnapshot,
   shouldRecoverInterruptedResponse,
 } from '../services/chatHydration.js';
-import { buildSearchToolGuidance, decideRetrievalPolicy, declinesWebResearch, definitionLookupScope } from '../services/retrievalPolicy.js';
+import { buildSearchToolGuidance, decideRetrievalPolicy, declinesWebResearch, definitionLookupScope, usesOnlyExistingSources } from '../services/retrievalPolicy.js';
 import {
   cleanImagePrompt,
   imagePromptSeed,
@@ -1495,6 +1496,7 @@ export default function useChat() {
       let assistantMsgId = null;
       let assistantTimestamp;
       let finalized = false;
+      let allowReferenceLookup = false;
       const finishReply = (fields) => {
         if (finalized || !isCurrentRun() || !assistantMsgId || scheduleScope.current?.uid !== user.uid) return;
         finalized = true;
@@ -1507,6 +1509,7 @@ export default function useChat() {
           id: assistantMsgId, role: 'assistant', type: 'text', timestamp: assistantTimestamp,
           streamStartedAt: assistantTimestamp, generatedBy: messageAuthor,
           ...fields, isStreaming: false, streamCompletedAt: Date.now(),
+          ...(!allowReferenceLookup ? { referenceLookup: 'off' } : {}),
         };
         queueTerminalReply(user.uid, convId, reply);
         if (scheduleScope.current.conversationId === convId) {
@@ -1687,7 +1690,8 @@ export default function useChat() {
           && !options.taskRequested && !wantsImageGeneration && !wantsVideoGeneration && !requestedDocumentFormat && !wantsMediaGallery
           && !isWorkplaceChat(convId) ? await referencedResearch(content, historySource) : null;
         if (!isCurrentRun()) return;
-        const researchDeclined = priorResearch?.only || declinesWebResearch(content) || declinesWebResearch(pendingQuestion?.goal);
+        const researchDeclined = priorResearch?.only || usesOnlyExistingSources(content) || usesOnlyExistingSources(pendingQuestion?.goal)
+          || declinesWebResearch(content) || declinesWebResearch(pendingQuestion?.goal);
         const definitionScope = definitionLookupScope(content, { history: historySource, projectContext: sharedProjectContext });
         const allowBrowserInspection = !priorResearch && !researchDeclined && !definitionScope.localOnly && !isWorkplaceChat(convId);
         const websiteInspectionRequest = allowBrowserInspection ? detectWebsiteInspectionRequest(content) : null;
@@ -1717,6 +1721,8 @@ export default function useChat() {
         // search query. The resumed worker decides what evidence it needs.
         if (pendingQuestion) { retrievalPolicy.search = false; retrievalPolicy.searchPriority = false; }
         if (isWorkplaceChat(convId)) { retrievalPolicy.search = false; retrievalPolicy.searchPriority = false; retrievalPolicy.includeMedia = false; retrievalPolicy.allowSearchTool = false; }
+        allowReferenceLookup = !researchDeclined && !isWorkplaceChat(convId) && !definitionScope.localOnly
+          && (retrievalPolicy.allowSearchTool || Boolean(websiteInspectionRequest));
         const agentRuntime = getAgentRuntimeCapabilities();
         const desktopWorkspaceRequest = classifyDesktopWorkspaceRequest(content, agentRuntime);
         let workspaceMemoryBlock = '';
@@ -3775,6 +3781,7 @@ export default function useChat() {
             } else {
               const assistantUpdate = {
                 content: fullText,
+                ...(groundingSearchData?.results?.length ? { referenceLookup: 'public' } : {}),
                 ...(clarificationForMessage ? { clarification: clarificationForMessage } : {}),
                 isStreaming: false,
                 ...(finalThinkingText ? { thinkingContent: finalThinkingText } : {}),
@@ -3894,30 +3901,67 @@ export default function useChat() {
     });
   }, [user?.uid, setIsStartingChat]);
 
-  const citationRequests = useRef(null);
-  useEffect(() => {
+  const citationSession = useRef(null);
+  const citationMessages = useRef(messages);
+  useLayoutEffect(() => { citationMessages.current = messages; }, [messages]);
+  useLayoutEffect(() => {
     const controller = new AbortController();
-    citationRequests.current = controller;
-    return () => controller.abort();
+    citationSession.current = { signal: controller.signal, enqueue: createReferenceLookupQueue(controller.signal) };
+    return () => { controller.abort(); citationSession.current = null; };
   }, [currentConversationId, user?.uid]);
 
-  const loadReferenceMedia = useCallback(async (messageId, requestedUrls) => {
-    const message = messages.find(item => item.id === messageId);
-    const signal = citationRequests.current?.signal;
-    if (!user?.uid || !currentConversationId || !message || !signal || isWorkplaceChat(currentConversationId)) {
-      throw new Error('Open the original chat to load its references.');
+  const loadReferenceMedia = useCallback((messageId, requestedUrls, { automatic = false, signal: viewSignal } = {}) => {
+    const session = citationSession.current;
+    const signal = viewSignal && session ? AbortSignal.any([session.signal, viewSignal]) : session?.signal;
+    const currentTurn = () => {
+      const rows = citationMessages.current;
+      const index = rows.findIndex(item => item.id === messageId);
+      return { message: rows[index], question: rows[index - 1] };
+    };
+    const { message: original } = currentTurn();
+    if (!user?.uid || !currentConversationId || !signal || !original || isWorkplaceChat(currentConversationId)) {
+      return Promise.reject(new Error('Open the original chat to load its references.'));
     }
-    const citedUrls = (await extractCitedReferenceUrls(message)).filter(url => requestedUrls.includes(url));
-    if (!citedUrls.length) throw new Error('This answer has no public sources to check.');
-    const found = await loadCitedMedia(citedUrls, signal, message.media?.query || '');
-    signal.throwIfAborted();
-    if (isWorkplaceChat(currentConversationId)) throw new Error('Public lookup is disabled in this chat.');
-    const media = { ...message.media, ...mergeReferenceMedia(message.media, found), galleryVersion: 2 };
-    await saveCitedMedia(currentConversationId, messageId, message.content, media, signal);
-    signal.throwIfAborted();
-    setMessages(previous => previous.map(item => item.id === messageId ? { ...item, media } : item));
-    return media;
-  }, [currentConversationId, messages, user?.uid]);
+    const validate = () => {
+      signal.throwIfAborted();
+      const { message, question } = currentTurn();
+      if (scheduleScope.current.uid !== user.uid || scheduleScope.current.conversationId !== currentConversationId
+          || isWorkplaceChat(currentConversationId) || globalThis.navigator?.onLine === false
+          || message?.content !== original.content || !allowsReferenceLookup(message, question)) {
+        throw new DOMException('The research turn is no longer available.', 'AbortError');
+      }
+      return { message, question };
+    };
+    return session.enqueue(JSON.stringify([messageId, original.streamCompletedAt, original.content]), async () => {
+      const { message, question } = validate();
+      if (automatic && !shouldDiscoverReferences(message, question)) return message.media;
+      const citedUrls = (await extractCitedReferenceUrls(message)).filter(url => requestedUrls.includes(url));
+      if (!citedUrls.length) throw new Error('This answer has no public sources to check.');
+      validate();
+      let found;
+      try {
+        found = await loadCitedMedia(citedUrls, signal, message.media?.query || '', message.media);
+      } catch (error) {
+        validate();
+        await saveCitedMedia(currentConversationId, messageId, message, saved => ({
+          ...saved, discoveryRetryAt: Date.now() + REFERENCE_RETRY_DELAY,
+        }), signal, user.uid);
+        throw error;
+      }
+      validate();
+      const media = await saveCitedMedia(currentConversationId, messageId, message, saved => ({
+        ...saved, ...mergeReferenceMedia(saved, found), galleryVersion: 2,
+        ...(found.discoveryIncomplete
+          ? { discoveryRetryAt: Date.now() + REFERENCE_RETRY_DELAY }
+          : { discoveryVersion: REFERENCE_DISCOVERY_VERSION, discoveryRetryAt: 0 }),
+      }), signal, user.uid);
+      validate();
+      setMessages(previous => previous.map(item => item.id === messageId && item.content === message.content
+        && item.streamCompletedAt === message.streamCompletedAt && (item.media?.discoveryUpdatedAt || 0) <= media.discoveryUpdatedAt
+        ? { ...item, media } : item));
+      return media;
+    }, viewSignal);
+  }, [currentConversationId, user?.uid]);
 
   const retryMessage = useCallback(async (message, webSearch = false) => {
     if (!message?.id || message.role !== 'user') return;
@@ -3954,7 +3998,8 @@ export default function useChat() {
     stopGenerating,
     isGenerating,
     retryMessage,
-    loadReferenceMedia: user?.uid && currentConversationId && !isWorkplaceChat(currentConversationId) ? loadReferenceMedia : undefined,
+    loadReferenceMedia: user?.uid && hydratedChat?.uid === user.uid && hydratedChat.conversationId === currentConversationId
+      && !isWorkplaceChat(currentConversationId) ? loadReferenceMedia : undefined,
     editMessage,
   };
 }

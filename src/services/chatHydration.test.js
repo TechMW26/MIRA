@@ -86,3 +86,13 @@ test('never lets a late realtime snapshot replace a persisted generated image', 
     persisted.generatedMedia,
   );
 });
+
+test('a late snapshot cannot remove fetched references or attach them to a new or private answer', () => {
+  const older = { role: 'assistant', id: 'reply', timestamp: 10, streamCompletedAt: 20, content: 'Research',
+    media: { galleryVersion: 2, articles: [] } };
+  const complete = { ...older, media: { ...older.media, images: [{ url: 'https://example.org/campus.jpg' }], discoveryUpdatedAt: 30 } };
+  assert.deepEqual(mergeRealtimeAssistantSnapshot(older, complete).media, complete.media);
+  for (const change of [{ streamCompletedAt: 40 }, { privateTalio: true }, { referenceLookup: 'off' }, { content: 'Edited' }]) {
+    assert.deepEqual(mergeRealtimeAssistantSnapshot({ ...older, ...change }, complete).media, older.media);
+  }
+});

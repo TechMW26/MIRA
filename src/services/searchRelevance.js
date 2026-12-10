@@ -136,19 +136,19 @@ function definitionWords(value) {
     .match(/[\p{L}\p{M}\p{N}+#]+/gu) || [];
 }
 
-function containsDefinitionName(text, name) {
-  const words = definitionWords(text);
+export function matchedDefinitionName(text, name) {
+  const words = String(text || '').replace(/[™®]/g, '').normalize('NFKC').match(/[\p{L}\p{M}\p{N}+#]+/gu) || [];
   // Accept "ExampleName", "Example Name", and "Example-Name", but not
   // "ExampleNamePlus" or distant occurrences of the two component words.
-  return words.some((_, start) => {
+  for (let start = 0; start < words.length; start++) {
     let joined = '';
     for (let i = start; i < words.length && joined.length < name.length; i++) {
-      joined += words[i];
-      if (joined === name) return true;
+      joined += words[i].toLowerCase();
+      if (joined === name) return words.slice(start, i + 1).join(' ');
       if (!name.startsWith(joined)) break;
     }
-    return false;
-  });
+  }
+  return '';
 }
 
 function matchesPublisherName(host, name) {
@@ -175,8 +175,8 @@ function definitionScore(result, subject) {
     if (!/^https?:$/.test(url.protocol) || url.username || url.password) return 0;
     host = url.hostname.replace(/^www\./, '');
   } catch { return 0; }
-  const titleMatch = containsDefinitionName(result.title, name);
-  const snippetMatch = containsDefinitionName(result.snippet, name);
+  const titleMatch = Boolean(matchedDefinitionName(result.title, name));
+  const snippetMatch = Boolean(matchedDefinitionName(result.snippet, name));
   const domainMatch = matchesPublisherName(host, name);
   if (!titleMatch && !snippetMatch && !domainMatch) return 0;
   return 1 + Number(titleMatch) * 3 + Number(snippetMatch) * 3 + Number(domainMatch) * 4;

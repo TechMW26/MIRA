@@ -51,6 +51,15 @@ export function mergeRealtimeAssistantSnapshot(incoming, previous = null, stable
     merged.generatedMedia = previous.generatedMedia;
   }
 
+  // A delayed chat snapshot can also predate the conditional gallery write.
+  // Keep its references only for the same public, completed answer revision.
+  if (!incoming.privateTalio && !incoming.talioSealed && incoming.referenceLookup !== 'off'
+      && !incoming.interrupted && !incoming.isStreaming && incomingContent === priorContent
+      && incoming.streamCompletedAt === previous?.streamCompletedAt && incoming.timestamp === previous?.timestamp
+      && previous?.media?.discoveryUpdatedAt > (incoming.media?.discoveryUpdatedAt || 0)) {
+    merged.media = previous.media;
+  }
+
   if (!incomingContent.trim() && !incoming.isStreaming && (stable || priorContent.trim())) {
     merged.content = stable || priorContent;
   }
