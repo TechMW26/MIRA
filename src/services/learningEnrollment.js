@@ -3,10 +3,14 @@ import { readRememberedUser } from './authSessionStore.js';
 
 const prefix = 'mira-learning-enrollment-v1:';
 const ownerPrefix = uid => prefix + encodeURIComponent(uid) + ':';
+const initialRetryMs = 1_000;
+const maxRetryMs = 60_000;
 
-export function createLearningEnrollment({ currentUser, storage, enroll }) {
+export function createLearningEnrollment({ currentUser, storage, enroll, schedule = setTimeout }) {
   const pending = new Map();
-  const flushing = new Map();
+  // One active batch or scheduled retry per owner. Reopening the chat and
+  // sending other questions during an outage share this backoff.
+  const workers = new Map();
 
   function remove(key) {
     pending.delete(key);
@@ -14,7 +18,7 @@ export function createLearningEnrollment({ currentUser, storage, enroll }) {
   }
 
   async function flush(uid) {
-    if (!uid || currentUser() !== uid) return;
+    if (currentUser() !== uid) return false;
     const ownPrefix = ownerPrefix(uid);
     try {
       const local = storage();
@@ -30,23 +34,41 @@ export function createLearningEnrollment({ currentUser, storage, enroll }) {
 
     const batch = [...pending].filter(([key]) => key.startsWith(ownPrefix)).slice(0, 8);
     for (const [key, ids] of batch) {
-      if (currentUser() !== uid) return;
+      if (currentUser() !== uid) return false;
       try {
         const result = await enroll(uid, ids);
-        if (!['enrolled', 'excluded'].includes(result?.status)) return;
+        if (!['enrolled', 'excluded'].includes(result?.status)) return false;
         remove(key);
       } catch (error) {
         if ([400, 403, 404, 410, 422].includes(error?.status)) remove(key);
-        else return;
+        else return false;
       }
     }
+    return true;
+  }
+
+  function runBatch(uid, worker) {
+    worker.run = Promise.resolve().then(() => flush(uid)).then(finished => {
+      // enqueue may have appended an item after flush took its snapshot.
+      const ownPrefix = ownerPrefix(uid);
+      if (currentUser() !== uid || ![...pending.keys()].some(key => key.startsWith(ownPrefix))) {
+        workers.delete(uid);
+        return;
+      }
+      const delay = finished ? 0 : worker.retryMs;
+      worker.retryMs = finished ? initialRetryMs : Math.min(delay * 2, maxRetryMs);
+      schedule(() => runBatch(uid, worker), delay);
+    });
+    return worker.run;
   }
 
   function retry(uid) {
-    if (flushing.has(uid)) return flushing.get(uid);
-    const run = flush(uid).finally(() => flushing.delete(uid));
-    flushing.set(uid, run);
-    return run;
+    if (!uid || currentUser() !== uid) return;
+    const active = workers.get(uid);
+    if (active) return active.run;
+    const worker = { retryMs: initialRetryMs, run: null };
+    workers.set(uid, worker);
+    return runBatch(uid, worker);
   }
   return {
     retry,

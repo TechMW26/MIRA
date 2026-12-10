@@ -35,8 +35,46 @@ export function openRecord(path, bytes) {
 
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 
-export async function readRecord(path, { metadataFor = head, read = fetch, delay = wait } = {}) {
-  let latest = null;
+const strongTag = etag => typeof etag === 'string' && /^"[^"]+"$/.test(etag);
+
+// The public Blob CDN can serve the previous bytes after an overwrite, even
+// with a unique query. Keep short-lived ciphertext from confirmed writes.
+// An authenticated HEAD must match before any cached record can be opened.
+export function createRecentWrites({ maxEntries = 32, maxBytes = 8 * 1024 * 1024, ttlMs = 90_000, now = Date.now } = {}) {
+  const entries = new Map();
+  let totalBytes = 0;
+
+  function remove(path) {
+    const entry = entries.get(path);
+    if (!entry) return;
+    clearTimeout(entry.timer);
+    totalBytes -= entry.bytes.byteLength;
+    entries.delete(path);
+  }
+
+  return {
+    remember(path, etag, bytes) {
+      remove(path);
+      if (!strongTag(etag) || bytes.byteLength > maxBytes || maxEntries < 1) return;
+      const entry = { etag, bytes, expiresAt: now() + ttlMs };
+      entry.timer = setTimeout(() => { if (entries.get(path) === entry) remove(path); }, ttlMs);
+      entry.timer.unref?.();
+      entries.set(path, entry);
+      totalBytes += bytes.byteLength;
+      while (entries.size > maxEntries || totalBytes > maxBytes) remove(entries.keys().next().value);
+    },
+    get(path, etag) {
+      const entry = entries.get(path);
+      if (!entry) return null;
+      if (entry.expiresAt <= now()) { remove(path); return null; }
+      return entry.etag === etag ? entry.bytes : null;
+    },
+  };
+}
+
+const recentWrites = createRecentWrites();
+
+export async function readRecord(path, { metadataFor = head, read = fetch, delay = wait, cache = recentWrites } = {}) {
   for (let attempt = 0; attempt < 5; attempt++) {
     let metadata;
     try { metadata = await metadataFor(path); }
@@ -44,49 +82,44 @@ export async function readRecord(path, { metadataFor = head, read = fetch, delay
       if (error instanceof BlobNotFoundError) return { value: null, etag: null };
       if (!(error instanceof BlobServiceNotAvailable || error instanceof BlobServiceRateLimited || error instanceof TypeError)) throw error;
     }
-    if (metadata) {
+    if (metadata && strongTag(metadata.etag)) {
+      const cached = cache.get(path, metadata.etag);
+      if (cached) return { value: openRecord(path, cached), etag: metadata.etag };
       const url = new URL(metadata.url);
       url.searchParams.set('version', metadata.etag);
-      // A cache entry for the previous HEAD may have been populated while that
-      // version was propagating. Always request a fresh response on a retry.
       if (attempt) url.searchParams.set('read', randomBytes(8).toString('hex'));
       let response;
-      // Blob's CDN compresses larger records and marks the transformed
-      // representation's ETag weak. Conditional writes require a strong ETag.
+      // A compressed representation can have a weak ETag. Request the exact
+      // bytes used to generate the strong validator on conditional writes.
       try { response = await read(url, { cache: 'no-store', headers: { 'Accept-Encoding': 'identity' }, signal: AbortSignal.timeout(4500) }); }
       catch (error) {
         if (!(error instanceof TypeError || error.name === 'TimeoutError' || error.name === 'AbortError')) throw error;
       }
       if (response?.ok) {
-        const etag = response.headers.get('etag');
-        if (!etag) throw new Error('Scheduler storage did not return a version.');
-        // A concurrent write can legitimately change the version between HEAD
-        // and GET. The GET's bytes and ETag describe one snapshot. Never pair
-        // them with the earlier HEAD's ETag in a subsequent comparison.
-        if (/^W\//i.test(etag)) {
-          await response.body?.cancel();
-        } else {
-          const snapshot = { value: openRecord(path, await response.arrayBuffer()), etag };
-          if (!latest || (snapshot.value.revision || 0) >= (latest.value.revision || 0)) latest = snapshot;
-          if (etag === metadata.etag || attempt > 0) return latest;
+        if (response.headers.get('etag') === metadata.etag) {
+          return { value: openRecord(path, await response.arrayBuffer()), etag: metadata.etag };
         }
+        // A replica can retain withdrawn data. Never return bytes for an older
+        // version, even when that replica consistently reports its own ETag.
+        await response.body?.cancel();
       } else if (response) {
-        if (![404,408,429,500,502,503,504].includes(response.status)) throw new Error('Scheduler storage is unavailable.');
+        if (![404,408,412,429,500,502,503,504].includes(response.status)) throw new Error('Scheduler storage is unavailable.');
         await response.body?.cancel();
       }
     }
     if (attempt < 4) await delay(Math.min(1600, 100 * 2 ** attempt) + Math.floor(Math.random() * 100));
   }
-  if (latest) return latest;
   throw new Error('Scheduler storage is temporarily unavailable.');
 }
 
-async function writeRecord(path, value, etag) {
+export async function writeRecord(path, value, etag, { save = put, cache = recentWrites } = {}) {
   try {
-    await put(path, sealRecord(path, value), {
+    const bytes = sealRecord(path, value);
+    const stored = await save(path, bytes, {
       access: 'public', addRandomSuffix: false, contentType: 'application/octet-stream',
       cacheControlMaxAge: 60, allowOverwrite: Boolean(etag), ...(etag ? { ifMatch: etag } : {}),
     });
+    cache.remember(path, stored.etag, bytes);
     return true;
   } catch (error) {
     if (error instanceof BlobPreconditionFailedError || (!etag && /already exists|already in use/i.test(error.message))) return false;
