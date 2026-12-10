@@ -87,6 +87,8 @@ export default defineConfig({
       '/api/generate-image': { target: 'http://localhost:3002', changeOrigin: true },
       '/api/generate-video': { target: 'http://localhost:3002', changeOrigin: true },
       '/api/media': { target: 'http://localhost:3002', changeOrigin: true },
+      '/api/learning': { target: 'http://localhost:3002', changeOrigin: true },
+      '/api/run-learning': { target: 'http://localhost:3002', changeOrigin: true },
       '/api/schedules': { target: 'http://localhost:3002', changeOrigin: true },
       '/api/run-schedules': { target: 'http://localhost:3002', changeOrigin: true },
       '/api/cleanup-media': { target: 'http://localhost:3002', changeOrigin: true },

@@ -172,6 +172,7 @@ export async function createConversation(uid, title = 'New Chat') {
   const convRef = push(ref(db, `conversations/${uid}`));
   const conv = {
     title,
+    learningVisibility: 'private',
     createdAt: Date.now(),
     updatedAt: Date.now(),
   };
@@ -861,7 +862,7 @@ export async function addConversationToProject(uid, projectId, convId) {
       : Promise.resolve(),
     restPut(`sharedProjects/${projectId}/conversations/${convId}`, true),
     restPut(`projectChats/${projectId}/${convId}`, { ...conversation, projectId, ownerUid: uid }),
-    restPatch(`conversations/${uid}/${convId}`, { projectId, updatedAt: Date.now() }),
+    restPatch(`conversations/${uid}/${convId}`, { projectId, learningVisibility: 'excluded', updatedAt: Date.now() }),
   ]);
 }
 
@@ -873,7 +874,7 @@ export async function removeConversationFromProject(uid, projectId, convId) {
     remove(ref(db, `sharedProjects/${projectId}/conversations/${convId}`)),
     remove(ref(db, `projectChats/${projectId}/${convId}`)),
     remove(ref(db, `projectContexts/${projectId}/conversations/${convId}`)),
-    update(ref(db, `conversations/${conversationOwnerUid}/${convId}`), { projectId: null, updatedAt: Date.now() }),
+    update(ref(db, `conversations/${conversationOwnerUid}/${convId}`), { projectId: null, learningVisibility: 'excluded', updatedAt: Date.now() }),
   ]);
 }
 

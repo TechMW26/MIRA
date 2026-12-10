@@ -75,7 +75,7 @@ export async function executeHostTool(call, { runTask, isCurrentRun, userId, sch
   if ([TOOL_NAMES.TALIO_CONTEXT, TOOL_NAMES.TALIO_ACTIVITY, TOOL_NAMES.TALIO_RECEIPT].includes(call?.name)) {
     if (isCurrentRun && !isCurrentRun()) throw new Error('This task was stopped.');
     const result = await workplaceRequest(({ 'talio.context': 'context', 'talio.activity': 'activity', 'talio.receipt': 'receipt' })[call.name], args);
-    onPrivateWorkplaceResult?.();
+    await onPrivateWorkplaceResult?.();
     return JSON.stringify(result);
   }
   if (call?.name === TOOL_NAMES.TALIO_ACTION) {
@@ -84,7 +84,7 @@ export async function executeHostTool(call, { runTask, isCurrentRun, userId, sch
     if (!readOnly && !globalThis.window?.confirm?.('Allow this Talio workplace action?\n\n' + JSON.stringify(args.action, null, 2).slice(0, 3500))) return JSON.stringify({ success: false, cancelled: true, error: 'The workplace action was not approved.' });
     if (isCurrentRun && !isCurrentRun()) throw new Error('This task was stopped.');
     const requestId = crypto.randomUUID();
-    try { const result = await workplaceRequest('action', { action: args.action, confirmed: !readOnly, requestId }); onPrivateWorkplaceResult?.(); return JSON.stringify({ ...result, requestId, actionType: args.action?.type }); }
+    try { const result = await workplaceRequest('action', { action: args.action, confirmed: !readOnly, requestId }); await onPrivateWorkplaceResult?.(); return JSON.stringify({ ...result, requestId, actionType: args.action?.type }); }
     catch (error) { return JSON.stringify({ success: false, uncertain: !readOnly && (!error.status || error.status >= 500), requestId, actionType: args.action?.type, error: error.message, instruction: 'Do not repeat an uncertain write. Read talio.receipt with this identity first.' }); }
   }
   if (call?.name === TOOL_NAMES.REMINDER_CREATE) return JSON.stringify({ saved: true, event: createReminder(userId, args), delivery: 'On this device while MIRA runs; overdue catch-up on reopen.' });

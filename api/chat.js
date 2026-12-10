@@ -1,4 +1,5 @@
 import { requestDeepSeekChat, requestManagedChat, prepareDeepSeekTools } from './code-assist.js';
+import { groundLearningAnswer, readLearningReferences } from './_conversationLearning.js';
 import { guardRequest } from './_requestSecurity.js';
 import { readMiraProviderError } from './_miraProviderError.js';
 import { hasProviderToolMarkup, requestsProviderToolDocs } from '../src/services/toolArguments.js';
@@ -122,12 +123,12 @@ function reduceEarlierTurns(body) {
   };
 }
 
-async function requestMiraPrimary(body, signal) {
+async function requestMiraPrimary(body, signal, references) {
   let input = body;
   let lastError;
   for (let attempt = 1; attempt <= MIRA_PRIMARY_ATTEMPTS; attempt += 1) {
     try {
-      const response = await miraChatResponse(input, signal);
+      const response = await miraChatResponse(input, signal, { references });
       response.headers.set('X-Mira-Primary-Attempts', String(attempt));
       return response;
     } catch (error) {
@@ -287,15 +288,18 @@ export async function deepSeekChatResponse(body, signal, { recovery = '' } = {})
   });
 }
 
-export async function miraChatResponse(body, signal, { recovery = '' } = {}) {
+export async function miraChatResponse(body, signal, { recovery = '', references } = {}) {
   if (scriptNinjaConfigured()) {
-    const result = await requestScriptNinja({
-      messages: normalizeMessages(body?.messages, body?.systemPrompt, body?.requestClass, false, true),
-      tools: sanitizeTools(body?.tools), maxTokens: body?.max_tokens, signal, model: body?.model,
-    });
+    const messages = normalizeMessages(body?.messages, body?.systemPrompt, body?.requestClass, false, true);
+    const options = { maxTokens: body?.max_tokens, signal, model: body?.model };
+    const draft = await requestScriptNinja({ ...options, messages, tools: sanitizeTools(body?.tools) });
+    const result = await groundLearningAnswer(draft, messages, references, groundedMessages =>
+      requestScriptNinja({ ...options, messages: groundedMessages, tools: [] }));
+    signal?.throwIfAborted();
     return new Response(`${JSON.stringify(result)}\n`, {status: 200, headers: {
       'Content-Type': 'application/x-ndjson', 'Cache-Control': 'no-cache, no-transform',
       'X-Mira-Provider': 'script-ninja',
+      ...(result !== draft ? { 'X-Mira-Learning': 'grounded' } : {}),
     }});
   }
   if (!MIRA_CHAT_API_URL) throw new Error('MIRA chat provider is not configured.');
@@ -585,7 +589,8 @@ export async function POST(req) {
     const circuitOpen = circuit && Date.now() < circuit.until;
     if (!circuitOpen) {
       try {
-        const response = await requestMiraPrimary(body, controller.signal);
+        const references = scriptNinjaConfigured() && body.learning ? () => readLearningReferences(req, body) : null;
+        const response = await requestMiraPrimary(body, controller.signal, references);
         miraCircuits.delete(modelKey);
         return finishEarlyResponse(response);
       } catch (error) {

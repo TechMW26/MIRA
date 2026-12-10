@@ -1,43 +1,12 @@
 import { nextOccurrence, parseLocalRunAt } from '../../services/scheduler/recurrence.js';
-import { SERVER_SESSION_KEY, readRememberedUser } from './authSessionStore.js';
+import { authenticatedAccountRequest } from './authenticatedAccountRequest.js';
 
-export async function scheduleRequest(uid, action, fields = {}, signal, dependencies = {}) {
-  const getAuth = dependencies.getAuth || (async () => (await import('../config/firebase.js')).auth);
-  const readUser = dependencies.readUser || readRememberedUser;
-  const readToken = dependencies.readToken || (() => localStorage.getItem(SERVER_SESSION_KEY));
-  const auth = await getAuth();
-  await auth?.authStateReady();
-  const checkOwner = () => {
-    if (!uid || readUser()?.uid !== uid || (auth?.currentUser && auth.currentUser.uid !== uid)) {
-      throw new Error('Your MIRA account changed. Reopen Activity to continue.');
-    }
-  };
-  const requestSignal = AbortSignal.any([AbortSignal.timeout(25_000), ...(signal ? [signal] : [])]);
-  let renewToken = false, retriedRead = false;
-  for (;;) {
-    requestSignal.throwIfAborted();
-    checkOwner();
-    const sessionToken = auth?.currentUser ? await auth.currentUser.getIdToken(renewToken) : readToken();
-    checkOwner();
-    if (!sessionToken) throw new Error('Sign in to manage scheduled prompts.');
-    const response = await (dependencies.fetchImpl || fetch)('/api/schedules', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'same-origin',
-      body: JSON.stringify({ ...fields, action, sessionToken }), signal: requestSignal,
-    });
-    const result = await response.json().catch(() => null);
-    checkOwner();
-    if (response.status === 401 && !renewToken && auth?.currentUser) {
-      renewToken = true;
-      continue;
-    }
-    if (action === 'list' && !retriedRead && [502, 503, 504].includes(response.status)) {
-      retriedRead = true;
-      await new Promise(resolve => setTimeout(resolve, 750));
-      continue;
-    }
-    if (!response.ok || !result) throw new Error(result?.error || 'Scheduled prompts are temporarily unavailable.');
-    return result;
-  }
+export function scheduleRequest(uid, action, fields = {}, signal, dependencies = {}) {
+  return authenticatedAccountRequest({
+    endpoint: '/api/schedules', uid, action, fields, signal,
+    signInError: 'Sign in to manage scheduled prompts.',
+    unavailableError: 'Scheduled prompts are temporarily unavailable.',
+  }, dependencies);
 }
 
 export function scheduleTiming({ frequency, dateTime, localTime, weekday, timeZone, cronExpression }, now = Date.now()) {

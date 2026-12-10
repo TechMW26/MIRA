@@ -20,6 +20,8 @@ import {
   updateQueuedPrompt,
 } from '../../utils/promptQueue';
 import MessageBubble from './MessageBubble';
+import { ReplyLearningProvider } from './ReplyLearning';
+import { isWorkplaceChat } from '../../services/workplacePrivacy.js';
 import { buildChatDisplayMessages } from '../../services/chatDisplayMessages.js';
 import { readBrowserChatRoute, sameChatRoute } from '../../services/chatRoutes.js';
 import WelcomeScreen from './WelcomeScreen';
@@ -226,6 +228,9 @@ export default function ChatWindow({ onMiraExpressionChange, compact = false }) 
       thinkingContent,
     });
   }, [messages, streamingContent, thinkingContent, isGenerating]);
+  const learningConversationId = !activeProjectId && !showWorkspace && !isWorkplaceChat(currentConversationId)
+    && !messages.some(message => message.privateTalio || message.talioSealed || message.workspaceHistory)
+    ? currentConversationId : null;
   const latestUserMessage = useMemo(
     () => [...displayMessages].reverse().find((message) => message.role === 'user') || null,
     [displayMessages],
@@ -582,21 +587,26 @@ export default function ChatWindow({ onMiraExpressionChange, compact = false }) 
                   onSend={(p, atts = []) => sendToChat(p, atts, webSearch)}
                 />
               ) : (
-                displayMessages.map((msg, i) => (
-                  <MessageBubble
-                    key={msg.id || i}
-                    message={msg}
-                    isLast={i === displayMessages.length - 1}
-                    onRetry={retryMessage}
-                    onEdit={editMessage}
-                    onLoadReferenceMedia={loadReferenceMedia}
-                    webSearch={webSearch}
-                    isGenerating={isGenerating}
-                    isSearching={isSearching}
-                    taskWorkflow={isGenerating && i === displayMessages.length - 1 ? taskWorkflow : null}
-                    userProfile={userProfile}
-                  />
-                ))
+                <ReplyLearningProvider key={JSON.stringify([userProfile.uid, learningConversationId])}
+                  uid={userProfile.uid} conversationId={learningConversationId}>
+                  {displayMessages.map((msg, i) => (
+                    <MessageBubble
+                      key={msg.id || i}
+                      message={msg}
+                      learningEnabled={Boolean(learningConversationId && userProfile.uid)}
+                      precedingMessage={displayMessages[i - 1]}
+                      isLast={i === displayMessages.length - 1}
+                      onRetry={retryMessage}
+                      onEdit={editMessage}
+                      onLoadReferenceMedia={loadReferenceMedia}
+                      webSearch={webSearch}
+                      isGenerating={isGenerating}
+                      isSearching={isSearching}
+                      taskWorkflow={isGenerating && i === displayMessages.length - 1 ? taskWorkflow : null}
+                      userProfile={userProfile}
+                    />
+                  ))}
+                </ReplyLearningProvider>
               )}
             </div>
           </div>

@@ -7,11 +7,13 @@
     "api/media.js": { "maxDuration": 120 },
     "api/cleanup-media.js": { "maxDuration": 300 },
     "api/run-schedules.js": { "maxDuration": 300 },
+    "api/run-learning.js": { "maxDuration": 300 },
     "api/schedules.js": { "maxDuration": 60 }
   },
   "crons": [
     { "path": "/api/cleanup-media", "schedule": "0 3 * * *" },
-    { "path": "/api/run-schedules", "schedule": "* * * * *" }
+    { "path": "/api/run-schedules", "schedule": "* * * * *" },
+    { "path": "/api/run-learning", "schedule": "*/15 * * * *" }
   ],
   "headers": [
     {

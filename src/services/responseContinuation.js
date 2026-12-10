@@ -32,6 +32,7 @@ export async function completeChatResponse(options, requestSegment) {
       result = await requestSegment({
         ...options,
         ...(segment ? {
+          learning: undefined,
           messages: [
             ...options.messages,
             { role: 'assistant', content: prefix },

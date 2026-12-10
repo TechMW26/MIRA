@@ -4,6 +4,7 @@ import { Copy, Check, FileText, FileCode, File, X, ExternalLink, Download, Refre
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import CodeBlock from './CodeBlock';
+import { ReplyLearningControl } from './ReplyLearning';
 import { hasMarkdownCode } from '../../services/codeArtifacts.js';
 import MindMap from './MindMap';
 import Chart from './Chart';
@@ -869,7 +870,7 @@ function EditPromptModal({ open, initialValue, onClose, onSave }) {
   );
 }
 
-function MessageBubble({ message, isLast, onRetry, onEdit, onLoadReferenceMedia, webSearch = false, isSearching = false, taskWorkflow = null, userProfile = null }) {
+function MessageBubble({ message, learningEnabled = false, precedingMessage, isLast, onRetry, onEdit, onLoadReferenceMedia, webSearch = false, isSearching = false, taskWorkflow = null, userProfile = null }) {
   const isUser = message.role === 'user';
   const messageAuthor = message.author?.uid ? message.author : userProfile;
   const authorName = messageAuthor?.displayName || messageAuthor?.email || 'User';
@@ -1234,6 +1235,7 @@ function MessageBubble({ message, isLast, onRetry, onEdit, onLoadReferenceMedia,
             </div>
           </div>
         )}
+        {!isUser && learningEnabled && <ReplyLearningControl question={precedingMessage} answer={message} uid={userProfile?.uid} />}
         <EditPromptModal open={showEditModal} initialValue={message.content} onClose={() => setShowEditModal(false)} onSave={handleEditSave} />
       </div>
 

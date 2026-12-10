@@ -113,3 +113,11 @@ The app removes this control signal from chat, asks the user for action-time per
 Alternatively, configure `MIRA_BROWSER_MCP_URL`, `MIRA_BROWSER_MCP_TOKEN`, and `MIRA_BROWSER_MCP_TOOL` for a server-side Streamable HTTP MCP gateway. MIRA sends a JSON-RPC `tools/call` request only after the user grants permission.
 
 Returned page structure, accessibility information, links, metadata, and source are normalized into an `MCP CHROME WEBSITE DOCUMENTATION` block before the selected model continues. The legacy scraper panel and `/api/scrape` endpoint are intentionally removed.
+
+### Daily learning from approved conversations
+
+In a personal chat, use the learning control on a completed MIRA reply to approve its question and answer. Approval queues that exchange for the next daily run. The same control shows its status and lets you withdraw approval. Each account has a separate encrypted index.
+
+The server checks the original messages, ownership and completion before indexing. It filters sensitive material, stale information, tool output and incomplete exchanges. Edits invalidate the approval. A daily job fits a sparse text-vector retrieval model to eligible examples. When a new personal chat has a relevant question, MIRA can use matching examples in a final, tool-free answer. Scheduled tasks, shared projects and Talio workplace chats are outside this flow. The underlying chat models retain their provider-managed weights.
+
+Vercel invokes `/api/run-learning` every 15 minutes to process or resume one daily run per UTC date. The job uses `CRON_SECRET`, `MIRA_AUTH_SECRET`, `BLOB_READ_WRITE_TOKEN` and the existing Firebase database configuration. Chat continues normally when the index is empty or unavailable.

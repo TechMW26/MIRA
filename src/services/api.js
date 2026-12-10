@@ -1,3 +1,4 @@
+import { getLearningSessionToken } from './conversationLearning.js';
 import { MODEL_TOOLS } from './modelTools.js';
 import { getSelectedModel } from './modelPreference.js';
 import { hasProviderToolMarkup, requestsProviderToolDocs, validArguments } from './toolArguments.js';
@@ -582,6 +583,7 @@ async function requestChatSegment({
   model,
   messages,
   images = [],
+  learning,
   systemPrompt,
   maxTokens,
   tools = MODEL_TOOLS,
@@ -597,6 +599,17 @@ async function requestChatSegment({
   try {
     // Task steps already have workflow-level retries. Retrying here as well
     // multiplied one transient outage into six near-simultaneous requests.
+    let sessionToken;
+    if (learning && endpoint === '/api/chat') {
+      let timer;
+      try {
+        sessionToken = await Promise.race([
+          getLearningSessionToken(learning.uid),
+          new Promise(resolve => { timer = setTimeout(() => resolve(null), 1200); }),
+        ]);
+      } catch { /* Chat can continue without account learning. */ }
+      finally { clearTimeout(timer); }
+    }
     const maxAttempts = requestClass === 'task' ? 1 : 2;
     for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
       const requestId = createRequestId();
@@ -618,11 +631,13 @@ async function requestChatSegment({
             method: 'POST',
             headers: {
               'Content-Type': 'application/json',
+              ...(sessionToken ? { Authorization: 'Bearer ' + sessionToken } : {}),
               ...(desktopCoding ? { 'X-Mira-Desktop': '1' } : {}),
             },
             signal: attemptController.signal,
             body: JSON.stringify({
               requestId,
+              ...(sessionToken ? { learning: { conversationId: learning.conversationId, query: learning.query } } : {}),
               model,
               messages,
               ...(systemPrompt ? { systemPrompt } : {}),
@@ -785,6 +800,7 @@ async function requestPollinationsFallback({ messages, systemPrompt, tools, maxT
 export async function sendChatMessage(messages, onChunk, images = [], {
   model = getSelectedModel(),
   onThinking,
+  learning,
   systemPrompt,
   tools = MODEL_TOOLS,
   think,
@@ -850,6 +866,7 @@ export async function sendChatMessage(messages, onChunk, images = [], {
   }
   try {
     streamed = await requestChat({
+      learning,
       model,
       messages,
       images,
