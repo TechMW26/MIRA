@@ -51,7 +51,9 @@ export async function readRecord(path, { metadataFor = head, read = fetch, delay
       // version was propagating. Always request a fresh response on a retry.
       if (attempt) url.searchParams.set('read', randomBytes(8).toString('hex'));
       let response;
-      try { response = await read(url, { cache: 'no-store', signal: AbortSignal.timeout(4500) }); }
+      // Blob's CDN compresses larger records and marks the transformed
+      // representation's ETag weak. Conditional writes require a strong ETag.
+      try { response = await read(url, { cache: 'no-store', headers: { 'Accept-Encoding': 'identity' }, signal: AbortSignal.timeout(4500) }); }
       catch (error) {
         if (!(error instanceof TypeError || error.name === 'TimeoutError' || error.name === 'AbortError')) throw error;
       }
@@ -61,9 +63,13 @@ export async function readRecord(path, { metadataFor = head, read = fetch, delay
         // A concurrent write can legitimately change the version between HEAD
         // and GET. The GET's bytes and ETag describe one snapshot. Never pair
         // them with the earlier HEAD's ETag in a subsequent comparison.
-        const snapshot = { value: openRecord(path, await response.arrayBuffer()), etag };
-        if (!latest || (snapshot.value.revision || 0) >= (latest.value.revision || 0)) latest = snapshot;
-        if (etag === metadata.etag || attempt > 0) return latest;
+        if (/^W\//i.test(etag)) {
+          await response.body?.cancel();
+        } else {
+          const snapshot = { value: openRecord(path, await response.arrayBuffer()), etag };
+          if (!latest || (snapshot.value.revision || 0) >= (latest.value.revision || 0)) latest = snapshot;
+          if (etag === metadata.etag || attempt > 0) return latest;
+        }
       } else if (response) {
         if (![404,408,429,500,502,503,504].includes(response.status)) throw new Error('Scheduler storage is unavailable.');
         await response.body?.cancel();

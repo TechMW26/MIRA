@@ -34,3 +34,30 @@ test('a write between HEAD and GET returns the verified body and its own ETag; o
     if (blob === undefined) delete process.env.BLOB_READ_WRITE_TOKEN; else process.env.BLOB_READ_WRITE_TOKEN = blob;
   }
 });
+
+test('large encrypted records request the original representation and never pass a weak validator to conditional writes', async () => {
+  const savedSecret = process.env.MIRA_AUTH_SECRET, savedToken = process.env.BLOB_READ_WRITE_TOKEN;
+  process.env.MIRA_AUTH_SECRET = 'fixture-only-secret-with-over-thirty-two-characters';
+  process.env.BLOB_READ_WRITE_TOKEN = 'fixture-only';
+  const path = 'learning/v1/accounts/test';
+  const record = { revision: 3, answer: 'example '.repeat(1024) };
+  try {
+    let calls = 0;
+    const options = {
+      metadataFor: async () => ({ url: 'https://storage.example.test/' + path, etag: '"3"' }),
+      read: async (_url, init) => {
+        assert.equal(new Headers(init.headers).get('accept-encoding'), 'identity');
+        calls++;
+        return new Response(sealRecord(path, record), { headers: { etag: calls === 1 ? 'W/"3"' : '"3"' } });
+      },
+      delay: async () => {}
+    };
+    assert.deepEqual(await readRecord(path, options), { value: record, etag: '"3"' });
+    assert.equal(calls, 2);
+    const weakOnly = async () => new Response(sealRecord(path, record), { headers: { etag: 'W/"3"' } });
+    await assert.rejects(readRecord(path, { ...options, read: weakOnly }), /temporarily unavailable/);
+  } finally {
+    if (savedSecret === undefined) delete process.env.MIRA_AUTH_SECRET; else process.env.MIRA_AUTH_SECRET = savedSecret;
+    if (savedToken === undefined) delete process.env.BLOB_READ_WRITE_TOKEN; else process.env.BLOB_READ_WRITE_TOKEN = savedToken;
+  }
+});
