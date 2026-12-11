@@ -24,7 +24,7 @@ export function taskWorkerSystemPrompt({ userFacing = false } = {}) {
   ].filter(Boolean).join(' ');
 }
 
-const RESEARCH_WORKFLOW_PATTERN = /\b(research|investigate|deep\s+dive|due\s+diligence|literature\s+review|market\s+analysis|competitive\s+analysis|compare\s+(?:current|latest)|evaluate\s+(?:current|latest)|verify\s+across\s+sources)\b/i;
+const RESEARCH_WORKFLOW_PATTERN = /\b((?:deep[-\s]*)?research|investigate|deep\s+dive|due\s+diligence|literature\s+review|market\s+analysis|competitive\s+analysis|compare\s+(?:current|latest)|evaluate\s+(?:current|latest)|verify\s+across\s+sources)\b/i;
 const PLANNING_WORKFLOW_PATTERN = /\b(plan|roadmap|strategy|step[-\s]?by[-\s]?step|break\s+(?:it\s+)?down|split\s+into\s+steps|phases?|milestones?|end[-\s]?to[-\s]?end|implementation\s+plan|execution\s+plan|action\s+plan|first.+then|and\s+then)\b/i;
 const WEBSITE_BUILD_REQUEST = /^(?:(?:please|kindly|can you|could you|would you|i (?:want|need) you to)\s+)*(?:create|build|develop|design|implement|make|rewrite|generate|code)\s+(?!(?:a |an |the )?(?:plan|guide|tutorial|outline|checklist|proposal|mockup|summary|explanation)\b)[^.!?\n]*?\b(?:website|web\s?page|landing page|html page|web app)\b/i;
 const EXTERNAL_EVIDENCE_PATTERN = /\b(web|internet|online|sources?|citations?|evidence|data\s+sources?|current|latest|recent|today|market|news|pricing|availability|verify|fact[-\s]?check)\b/i;

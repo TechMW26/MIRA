@@ -158,6 +158,8 @@ test('keeps an AI-requested task.run research plan wired to web search', async (
 
 test('automatically plans research and explicit multi-step work but not simple questions', () => {
   assert.equal(shouldRunAgentTask({ text: 'Research current battery recycling companies', requiresResearch: true }), true);
+  assert.equal(shouldRunAgentTask({ text: 'Do deepresearch on battery recycling companies' }), true);
+  assert.equal(shouldRunAgentTask({ text: 'Do deepresearch on recycling', allowWebResearch: false }), false);
   assert.equal(shouldRunAgentTask({ text: 'Create an implementation plan and break it into phases' }), true);
   assert.equal(shouldRunAgentTask({ text: 'What is 2 + 2?' }), false);
   assert.equal(shouldRunAgentTask({ text: 'Generate an image', mediaIntent: true }), false);

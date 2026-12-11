@@ -117,8 +117,9 @@ function normalizeMarkdownForDisplay(content = '') {
   // Promote inline heading separators into block markdown.
   normalized = normalized.replace(/\s+---\s+(?=#{1,6}\s)/g, '\n\n---\n\n');
   normalized = normalized.replace(/([^\n])\s+(#{1,6}\s+)/g, '$1\n\n$2');
-  // Break inline numbered points into separate markdown lines.
-  normalized = normalized.replace(/([^\n])\s+(\d+\.\s+)/g, '$1\n$2');
+  // Repair flattened lists without splitting ranked headings or consuming
+  // the blank lines and indentation of lists already formatted as Markdown.
+  normalized = normalized.replace(/([^\s#])[ \t]+(\d+\.[ \t]+)/g, '$1\n$2');
   // Break inline bullet points into separate markdown lines.
   normalized = normalized.replace(/([^\n])\s+-\s+(?=[A-Z0-9*])/g, '$1\n- ');
 
@@ -1068,8 +1069,8 @@ function MessageBubble({ message, learningEnabled = false, precedingMessage, isL
     ul({ children }) {
       return <ul className="my-3 space-y-1 pl-6" style={{ listStyleType: 'disc' }}>{children}</ul>;
     },
-    ol({ children }) {
-      return <ol className="my-3 space-y-1 pl-6" style={{ listStyleType: 'decimal' }}>{children}</ol>;
+    ol({ children, start }) {
+      return <ol start={start} className="my-3 space-y-1 pl-6" style={{ listStyleType: 'decimal' }}>{children}</ol>;
     },
     li({ children }) {
       return <li className="pl-1" style={{ color: 'var(--text-primary)' }}>{children}</li>;

@@ -268,10 +268,14 @@ async function searchWebOnce(payload = {}, options = {}) {
   throw lastError || new Error('Web search failed after retries.');
 }
 
-export function buildDeepResearchQueries(query = '') {
+export function buildDeepResearchQueries(query = '', anchor = '') {
   const raw = String(query || '').replace(/\s+/g, ' ').trim();
   const subject = extractSearchSubject(raw) || raw;
   if (!subject) return [];
+  if (/\b(?:alternatives?|competitors?)\b/i.test(subject)) {
+    const focus = anchor || subject;
+    return [...new Set([raw, `${focus} pricing plans`, `${focus} comparison reviews`])];
+  }
   const words = subject.split(/\s+/).filter(Boolean);
   const quoted = subject.includes(' ') && words.length <= 8 ? `"${subject}"` : subject;
   const productResearch = /\b(?:app|application|platform|product|software|market|competitor|engagement|retention|gamification|benchmark|ratings?|reputation|civic|community|users?)\b/i.test(subject);
@@ -468,7 +472,7 @@ export async function loadCitedMedia(urls, signal, publicQuery = '', existing = 
 }
 
 async function searchWebDeep(payload = {}, options = {}) {
-  const queries = buildDeepResearchQueries(payload?.query);
+  const queries = buildDeepResearchQueries(payload?.query, payload.anchor);
   const searches = await Promise.allSettled(queries.map((query, index) => searchWebOnce({
     ...payload,
     query,
@@ -485,7 +489,7 @@ async function searchWebDeep(payload = {}, options = {}) {
     const failure = searches.find((entry) => entry.status === 'rejected');
     throw failure?.reason || new Error('Deep web research failed.');
   }
-  const results = mergeDeepResults(payloads, payload.query, payload.definitionSubject);
+  const results = mergeDeepResults(payloads, payload.anchor || payload.query, payload.definitionSubject);
   const pages = payload.crawl === false ? [] : await crawlSearchResults(results, options.signal, payload);
   const pagesByUrl = new Map(pages.map((page) => [String(page.url || '').replace(/\/+$/, ''), page]));
   const enrichedResults = results.map((result) => {
@@ -494,7 +498,7 @@ async function searchWebDeep(payload = {}, options = {}) {
     const pageEvidence = page.accessStatus === 'ok' ? cleanSearchEvidenceText(page.content || page.summary || '', 2_400) : '';
     return {
       ...result,
-      ...(pageEvidence ? { snippet: pageEvidence, crawled: true } : {}),
+      ...(pageEvidence ? { snippet: [result.snippet, pageEvidence].filter(Boolean).join('\n'), crawled: true } : {}),
       accessStatus: page.accessStatus || 'unavailable',
     };
   });

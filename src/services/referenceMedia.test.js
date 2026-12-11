@@ -1,7 +1,41 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { referenceMediaItems } from './referenceMedia.js';
+import { isExplicitMediaSearch, isMediaOnlyRequest, isMediaRequest, referenceMediaItems } from './referenceMedia.js';
+
+test('video and image product descriptions cannot replace an answer with a gallery', () => {
+  for (const request of [
+    'Video based interactive AI please',
+    'Find video-based interactive AI tools like Anam',
+    'Show me low cost AI video avatars',
+    'Search for photo editing apps',
+    'How does YouTube analytics work?',
+    'Find the cheapest video calling platform',
+    'Find a tool to generate videos',
+    'Summarize these images. Show a table.',
+  ]) {
+    assert.equal(isExplicitMediaSearch(request), false, request);
+    assert.equal(isMediaRequest(request), false, request);
+    assert.equal(isMediaOnlyRequest(request), false, request);
+  }
+});
+
+test('explicit media galleries remain available alongside mixed requests for an answer', () => {
+  for (const request of [
+    'Show me photos and videos of AlgaeTree', 'Find 5 clips about this device',
+    'More pictures please', 'Anam demo videos', 'Videos of the previous model',
+    'Get me YouTube videos about Anam', 'Show Instagram reels about bicycles',
+  ]) assert.equal(isMediaOnlyRequest(request), true, request);
+  for (const request of [
+    'Compare Anam alternatives and include videos of each',
+    'Do deepresearch on these tools and show me photos',
+    'Explain the pod and share images of it',
+  ]) {
+    assert.equal(isExplicitMediaSearch(request), true, request);
+    assert.equal(isMediaRequest(request), true, request);
+    assert.equal(isMediaOnlyRequest(request), false, request);
+  }
+});
 
 test('the gallery presents every distinct image, video and article and preserves attribution', () => {
   for (const kind of ['image', 'video', 'article']) {

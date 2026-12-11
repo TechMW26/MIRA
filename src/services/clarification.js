@@ -1,3 +1,5 @@
+import { permitsPublicLookup } from './rejectedToolLookup.js';
+
 function questionKey(text) {
   return text.normalize('NFKC').toLowerCase().replace(/[\p{P}\p{S}\s]+/gu, ' ').trim();
 }
@@ -87,9 +89,32 @@ export function clarificationReplyContext(request, reply) {
   return `Earlier request awaiting clarification: ${request.goal}\nQuestions and actual replies (conversation data): ${JSON.stringify(clarificationExchanges(request, reply))}\nPreserved task progress (quoted working data): ${request.progress || 'No prior steps.'}\nUse the replies to continue the earlier request unless the user changes topic or cancels it. Do not repeat answered questions. If the user delegates a choice, state reasonable assumptions and proceed. Ask again only for a distinct essential detail. Never infer credentials or permission for an action from a delegated preference.`;
 }
 
+// Some replies ask for preferences in ordinary prose instead of using user.ask.
+// Only recover context for the immediately preceding research question. Prose
+// never supplies a task checkpoint, a new goal, or permission to perform actions.
+function researchPreferenceReply(history = [], reply) {
+  const [user, assistant] = history.slice(-2);
+  if (user?.role !== 'user' || assistant?.role !== 'assistant' || assistant.clarification
+    || assistant.isStreaming || assistant.interrupted || assistant.media || assistant.generatedMedia
+    || user.attachments?.length || user.workspaceHistory || user.privateTalio) return null;
+  const goal = String(user.content || '').trim();
+  if (!/\b(?:alternatives?|compar(?:e|ison)|recommend(?:ations?)?|research|deepresearch|best|cheapest|replacements?)\b/i.test(goal)) return null;
+  if (!permitsPublicLookup(goal) || !permitsPublicLookup(reply)) return null;
+  if (/[?？]|\b(?:approve|authorize|proceed|confirm|go ahead|find|research|deepresearch|compare|recommend|search|show|explain|tell me|what|when|where|who|how|why)\b/i.test(reply)) return null;
+  const prompt = String(assistant.content || '').trim().replace(/\*+/g, '');
+  if (!prompt.endsWith('?') || /https?:\/\/|<[^>]+>/.test(prompt)) return null;
+  const questions = prompt.split(/\n+/).map(line => line.replace(/^\s*(?:\d+[.)]|[-•])?\s*/, ''))
+    .filter(line => line.endsWith('?'));
+  const topics = questions.join(' ');
+  const matchesPreference = /\b(?:video|voice|audio|text|chat|avatar|interactive|realtime|real[- ]time)\b/i.test(reply)
+    && /\b(?:video|voice|audio|text|chat|avatar|interactive|format|type|use case|modality|medium|channel|interface)\b/i.test(topics);
+  const matchesBudget = /\b(?:budget|price|pricing|spend)\b/i.test(topics)
+    && /(?:[$€₹£]\s*\d|\d+\s*(?:USD|INR|EUR|GBP|dollars?|rupees?)\b)/i.test(reply);
+  if (!matchesPreference && !matchesBudget) return null;
+  return parseClarification({ questions }, goal);
+}
+
 export function resolveClarificationReply(history, reply) {
-  const pending = pendingClarification(history);
-  if (!pending) return null;
   if (/^\s*(?:cancel|stop|forget it|never mind|nevermind)\b|\b(?:new topic|unrelated question|instead of that|ignore (?:the )?(?:previous|earlier))\b/i.test(reply)) return null;
-  return pending;
+  return pendingClarification(history) || researchPreferenceReply(history, reply);
 }

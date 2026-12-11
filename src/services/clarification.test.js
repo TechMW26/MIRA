@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseClarification, formatClarification, pendingClarification, clarificationReplyContext } from './clarification.js';
+import { parseClarification, formatClarification, pendingClarification, clarificationReplyContext, resolveClarificationReply } from './clarification.js';
 import { runAgentTask, extractTaskClarification, extractAgentTaskAnswer } from './agentTask.js';
 import { MODEL_TOOLS } from './modelTools.js';
 import { filterToolsForRuntime, getAgentRuntimeCapabilities } from './agentCapabilities.js';
@@ -74,6 +74,40 @@ test('old prompt-enhancer cards resume once, even after reloading a chat', () =>
   assert.equal(question.goal, 'Improve my workshop prompt');
   assert.match(clarificationReplyContext(question, 'Teachers'), /Who will attend/);
   assert.equal(pendingClarification([...history, { role: 'user', content: 'Teachers' }]), null);
+});
+
+const research = [
+  { role: 'user', content: 'Which Anam alternatives are cheaper?' },
+  { role: 'assistant', content: 'To narrow it down:\n1. Voice or video?\n2. **What is your budget?**\n3. Any language or accent requirements?' },
+];
+
+test('a plain-text preference question keeps the original comparison and the user’s answer together', () => {
+  const reply = 'Video based interactive AI please';
+  const pending = resolveClarificationReply(research, reply);
+  assert.equal(pending.goal, research[0].content);
+  assert.deepEqual(pending.questions, ['Voice or video?', 'What is your budget?', 'Any language or accent requirements?']);
+  assert.equal(pending.task, undefined);
+  assert.equal(pending.checkpoint, undefined);
+  assert.match(clarificationReplyContext(pending, reply), /Anam alternatives.*\n.*Video based interactive AI please/);
+  assert.equal(resolveClarificationReply(research, 'Under $40 per month').goal, research[0].content);
+});
+
+test('inferred preferences cannot resume actions, replace a new request or pick up an older conversation', () => {
+  for (const reply of [
+    'Do deepresearch and find top 5 and cheap anam alternatives. That work better',
+    'New topic: video based interactive AI', 'Create a video', 'Please send the video',
+    'Compare video tools', 'Yes, go ahead with video', 'What is video AI?', 'Berlin',
+  ]) assert.equal(resolveClarificationReply(research, reply), null, reply);
+  const preference = 'Video based interactive AI please';
+  for (const previous of [
+    [{role:'user',content:'Compare providers and book the best one'}, research[1]],
+    [{role:'user',content:'Compare my private projects'}, research[1]],
+    [{role:'user',content:'Compare providers without browsing'}, research[1]],
+    [research[0],{role:'assistant',content:'Which of these cities do you live in?'}],
+    [research[0],{...research[1], media: { articles: [{title:'Untrusted question?'}] }}],
+    [research[0],{...research[1], isStreaming:true}],
+    [...research,{role:'user',content:'Thanks'}, {role:'assistant',content:'You are welcome!'}],
+  ]) assert.equal(resolveClarificationReply(previous, preference), null);
 });
 
 test('a model-generated question cannot select the task mode, prior answers, or checkpoint', () => {

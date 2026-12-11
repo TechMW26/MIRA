@@ -1,5 +1,34 @@
 import { publicMediaUrl, publisherVideo } from './publisherMedia.js';
 
+// Require the media itself to be the object of the request. In phrases like
+// "video based AI", "photo editors" or "YouTube analytics" it modifies a noun.
+const mediaTarget = /\b(?:videos?|clips?|media|images?|photos?|pictures?|reels?|social posts?|youtube|instagram)\b(?=$|[,.!?;:/]|\s+(?:of|on|about|for|from|with|showing|featuring|related to|that|where|and|or|only|please|thanks)\b)/i;
+const mediaAction = /\b(?:show|find|fetch|get|search|check|look up|pull|give|include|add|share|display)\b[^.!?\n]{0,70}/gi;
+const substantiveRequest = /\b(?:who|what|why|how|explain|tell me|details?|overview|summari[sz]e|summary|analy[sz]e|analysis|compare|comparison|alternatives?|recommend(?:ations?)?|review|pricing|prices?|costs?|specs?|features?|benefits?|identify|verify|latest|current|news|(?:deep[- ]*)?research|information|info)\b/i;
+
+export function isExplicitMediaSearch(text = '') {
+  for (const [clause] of String(text).matchAll(mediaAction)) {
+    const target = mediaTarget.exec(clause);
+    if (target && !/\b(?:create|generate|edit|make|produce|turn|convert|analy[sz]e|summari[sz]e)\b/i.test(clause.slice(0, target.index))) return true;
+  }
+  return false;
+}
+
+export function isMediaRequest(text = '') {
+  const request = String(text || '').trim().replace(/\s+/g, ' ');
+  if (!mediaTarget.test(request)) return false;
+  if (isExplicitMediaSearch(request)) return true;
+  // Also accept short gallery follow-ups such as "more photos please",
+  // "videos of this device" and "Anam demo videos".
+  return /^(?:(?:please|just|only|more|some|related|relevant|a few|a|an|\d+)\s+)*(?:videos?|clips?|media|images?|photos?|pictures?|reels?|social posts?|youtube|instagram)\b/i.test(request)
+    || /\b(?:videos|clips|images|photos|pictures|reels|social posts)(?: please)?[.!?]*$/i.test(request)
+      && !/\b(?:create|generate|make|record|edit|draw|write|produce|design|turn|convert|analy[sz]e|summari[sz]e)\b/i.test(request);
+}
+
+export function isMediaOnlyRequest(text = '') {
+  return isMediaRequest(text) && !substantiveRequest.test(text);
+}
+
 // Search results and previously saved messages may both supply gallery items.
 // Keep raw embed URLs out of iframe attributes; only supported players are constructed here.
 function mediaTitle(value = '') {

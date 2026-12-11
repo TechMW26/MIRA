@@ -46,7 +46,7 @@ test('a composed HTML preview preserves JS replacement literals, authored source
   assert.equal(combineWebArtifacts([snippets[0]]), null);
 });
 
-test('partial and saved chat replies render one copyable block per fence and keep inline code in prose', async () => {
+async function withMessageBubble(run) {
   const { createServer } = await import('vite');
   const { createElement } = await import('react');
   const { renderToStaticMarkup } = await import('react-dom/server');
@@ -57,10 +57,28 @@ test('partial and saved chat replies render one copyable block per fence and kee
   });
   try {
     const { default: MessageBubble } = await vite.ssrLoadModule('/src/components/Chat/MessageBubble.jsx');
+    await run(message => renderToStaticMarkup(createElement(MessageBubble, { message })));
+  } finally { await vite.close(); }
+}
+
+test('ranked chat answers preserve numbered headings and list starts separated by prose', () =>
+  withMessageBubble(render => {
+    const html = render({
+      role: 'assistant', id: 'ranked',
+      content: '## 1. First\n\nDetails.\n\n## 2. Second\n\nDetails.\n\n3. Third\n\nMore details.\n\n4. Fourth',
+    });
+    assert.match(html, /<h2[^>]*>1\. First<\/h2>/);
+    assert.match(html, /<h2[^>]*>2\. Second<\/h2>/);
+    assert.match(html, /<ol [^>]*start="3"/);
+    assert.match(html, /<ol [^>]*start="4"/);
+  }));
+
+test('partial and saved chat replies render one copyable block per fence and keep inline code in prose', () =>
+  withMessageBubble(render => {
     const markdown = 'Intro with `inline`.\n\n~~~c++\n  const char *label = "[IMAGE_GEN: literal]";\n~~~\n~~~\n  sample  ';
     for (const isStreaming of [true, false]) {
       const message = { role: 'assistant', id: 'sample', content: markdown + (isStreaming ? '' : '\n~~~\n\nDone.'), isStreaming };
-      const html = renderToStaticMarkup(createElement(MessageBubble, { message }));
+      const html = render(message);
       assert.equal([...html.matchAll(/aria-label="Copy code"/g)].length, 2);
       assert.equal([...html.matchAll(/<pre[ >]/g)].length, 2);
       assert.match(html, /language-c\+\+/);
@@ -68,5 +86,4 @@ test('partial and saved chat replies render one copyable block per fence and kee
       assert.match(html, /  sample  <\/code>/);
       assert.doesNotMatch(html, /\/api\/generate-image/);
     }
-  } finally { await vite.close(); }
-});
+  }));

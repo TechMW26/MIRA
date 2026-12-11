@@ -61,7 +61,8 @@ import {
 } from '../services/webSearchControl';
 import { currentPriceComparisonGap } from '../services/priceComparison.js';
 import { buildEvidenceFallbackAnswer, loadCitedMedia, mergeReferenceMedia, referenceMediaForSearch, searchWeb } from '../services/webSearch';
-import { extractCitedReferenceUrls, researchSourceUrl } from '../services/referenceMedia.js';
+import { extractCitedReferenceUrls, isExplicitMediaSearch, isMediaOnlyRequest, isMediaRequest, researchSourceUrl } from '../services/referenceMedia.js';
+import { checkQuotedRates, comparisonGuidance, comparisonLookup, searchComparison } from '../services/comparisonResearch.js';
 import { allowsReferenceLookup, createReferenceLookupQueue, REFERENCE_DISCOVERY_VERSION, REFERENCE_RETRY_DELAY, shouldDiscoverReferences } from '../services/referenceDiscovery.js';
 import { referencedResearch, researchAnswerGuidance, researchFollowupPrompt } from '../services/researchFollowup.js';
 import { hydrateResearchSources } from '../services/researchSourcePassages.js';
@@ -122,7 +123,7 @@ import {
 import { asksToSchedulePrompt } from '../services/scheduleDraft.js';
 import { selectModelTools } from '../services/modelTools.js';
 import { validatePublicHttpUrl } from '../services/publicWebUrl.js';
-import { answerRejectedTool, canAnswerRejectedTool, rejectedToolLookupQuery } from '../services/rejectedToolLookup.js';
+import { answerRejectedTool, canAnswerRejectedTool, isIncompleteSynthesis, rejectedToolLookupQuery } from '../services/rejectedToolLookup.js';
 import {
   AGENT_CAPABILITIES,
   classifyDesktopWorkspaceRequest,
@@ -369,8 +370,6 @@ const MAX_GREETING_HISTORY_MESSAGES = 6;
 const MAX_GREETING_HISTORY_CHARS = 4000;
 const IMAGE_GEN_PATTERN = /\[IMAGE_GEN(?:\:\s*|\]\s*)([\s\S]*?)(?:\]|$)/i;
 const VIDEO_GEN_PATTERN = /\[VIDEO_GEN(?:\:\s*|\]\s*)([\s\S]*?)(?:\]|$)/i;
-const MEDIA_REQUEST_PATTERN = /\b(video|videos|clip|clips|media|reel|reels|youtube|instagram|social\s+posts?)\b|\b(show|find|fetch|get|search|check|look\s+up|more)\b[^.!?]{0,40}\b(images|photos|pictures)\b|\b(images|photos|pictures)\b[^.!?]{0,40}\b(show|find|fetch|get|search|check|look\s+up|more)\b/i;
-const EXPLICIT_MEDIA_SEARCH_PATTERN = /\b(show|find|fetch|get|search|look\s+up|pull|give|include|add)\b[^.!?]{0,70}\b(videos?|clips?|media|images?|photos?|pictures?|reels?)\b|\b(videos?|clips?|media|images?|photos?|pictures?|reels?)\b[^.!?]{0,70}\b(show|find|fetch|get|search|look\s+up|pull|give|include|add)\b/i;
 const EXPLICIT_VISUAL_WEB_SEARCH_PATTERN = /\b(who\s+is\s+this|who\s+is\s+in\s+this\s+image|find\s+this\s+online|find\s+this\s+on\s+the\s+web|search\s+this\s+product|search\s+this\s+image|search\s+this\s+online|look\s+this\s+up|look\s+this\s+up\s+online|check\s+this\s+online|verify\s+this\s+online|find\s+out\s+what\s+product\s+this\s+is|search\s+the\s+web\s+for\s+this|identify\s+this\s+online)\b/i;
 const EXPLICIT_EXTERNAL_SEARCH_PATTERN = /\b(search|browse|look\s+up|find\s+online|web|internet|online|latest|current|today|recent|live|news|verify|fact[-\s]?check|cross[-\s]?check|up[-\s]?to[-\s]?date)\b/i;
 const CONTEXT_REFERENCE_PATTERN = /\b(it|its|this|that|these|those|they|them|their|theirs|his|her|hers|same|former|latter|(?:the|this|that)\s+(device|product|tool|item|object|thing|company|brand|manufacturer|maker|producer|person|model|app|software|platform|service|system|prototype|machine|game|studio|developer|publisher|market))\b/i;
@@ -399,18 +398,6 @@ function messageFingerprint(message = {}) {
     String(message?.content || ''),
     attachmentSignature(message?.attachments || []),
   ].join('::');
-}
-
-function isMediaRequest(text = '') {
-  return MEDIA_REQUEST_PATTERN.test(String(text || ''));
-}
-
-function isMediaOnlyRequest(text = '') {
-  const value = String(text || '').trim();
-  if (!isMediaRequest(value)) return false;
-  const asksForSubstantiveAnswer = /\b(who|what|why|how|explain|tell\s+me\s+more|details?|overview|summary|analy[sz]e|compare|review|price|cost|specs?|features?|benefits?|identify|verify|latest|current|news|research|information|info)\b/i.test(value);
-  const asksForMediaAction = /\b(show|find|fetch|get|search|check|look\s+up|pull|give)\b[^.!?]{0,70}\b(videos?|clips?|media|images?|photos?|pictures?|reels?|youtube|instagram)\b|\b(more|related|relevant)?\s*(videos?|clips?|media|images?|photos?|pictures?|reels?)\b/i.test(value);
-  return asksForMediaAction && !asksForSubstantiveAnswer;
 }
 
 function needsVisualSearchAnchor(text = '', hasImages = false) {
@@ -1667,8 +1654,8 @@ export default function useChat() {
         if (wantsVideoRefinementFollowup) {
           wantsVideoGeneration = true;
         }
-        const wantsMediaGallery = isMediaRequest(content);
-        const wantsOnlyMediaGallery = isMediaOnlyRequest(content);
+        const wantsMediaGallery = isMediaRequest(routingGoal);
+        const wantsOnlyMediaGallery = isMediaOnlyRequest(routingGoal);
         const shouldUseVisualAnchor = needsVisualSearchAnchor(content, hasImages);
         const textResearchMediaScope = buildTextResearchMediaScope(content);
         const shouldUseContextualSearch = needsContextualWebSearch(content, historySource);
@@ -1697,15 +1684,20 @@ export default function useChat() {
         const websiteInspectionRequest = allowBrowserInspection ? detectWebsiteInspectionRequest(content) : null;
         const explicitlyRequestsExternalSearch = Boolean(
           webSearch
-          || EXPLICIT_MEDIA_SEARCH_PATTERN.test(content)
+          || isExplicitMediaSearch(routingGoal)
           || shouldUseVisualAnchor
           || EXPLICIT_EXTERNAL_SEARCH_PATTERN.test(content)
         );
         const hasAuthoritativeContext = definitionScope.localOnly
           || ((textAttachments.length > 0 || options.webPage) && !explicitlyRequestsExternalSearch);
+        const comparison = !researchDeclined && !priorResearch && !activeProjectId && !isWorkplaceChat(convId)
+          && !options.taskRequested && !options.webPage && !options.promptContent && !attachments.length
+          && !requestedDocumentFormat && !wantsImageGeneration && !wantsVideoGeneration && !wantsOnlyMediaGallery
+          && !websiteInspectionRequest && !hasAuthoritativeContext
+          ? comparisonLookup({ request: content, pending: pendingQuestion, history: historySource }) : null;
         const retrievalPolicy = decideRetrievalPolicy({
           manualSearch: webSearch,
-          definitionSubject: priorResearch || pendingQuestion || attachments.length || requestedDocumentFormat || wantsImageGeneration || wantsVideoGeneration || wantsMediaGallery || isWorkplaceChat(convId)
+          definitionSubject: comparison || priorResearch || pendingQuestion || attachments.length || requestedDocumentFormat || wantsImageGeneration || wantsVideoGeneration || wantsMediaGallery || isWorkplaceChat(convId)
             ? '' : definitionScope.subject,
           researchDeclined,
           engineNeedsSearch: hasAuthoritativeContext ? false : engineResult.needsSearch,
@@ -1835,7 +1827,7 @@ export default function useChat() {
           desktopWorkspaceRequest.active
             ? `DESKTOP WORKSPACE REQUEST: Work against the open workspace now. Begin by inspecting the actual files, continue calling the provided filesystem, command, test, change-review, and Git tools until the request is complete, then report only confirmed results. ${desktopWorkspaceRequest.mutation ? 'This is an implementation request: do not stop at recommendations; apply the requested changes, inspect the resulting diff, run regression validation, and fix failures before answering.' : 'This is an inspection request: read representative source and configuration files before summarizing.'} ${desktopWorkspaceRequest.execution ? 'The user requested execution: run the relevant command in the in-app terminal and use its actual result.' : ''} ${desktopWorkspaceRequest.serverStart ? 'This is a server-start request: launch the detected development server as a persistent terminal process; do not substitute a project summary.' : ''}`
             : '',
-          !retrievalPolicy.definitionSubject && buildSearchToolGuidance(retrievalPolicy),
+          !comparison && !retrievalPolicy.definitionSubject && buildSearchToolGuidance(retrievalPolicy),
           sharedProjectContextBlock,
           workspaceMemoryBlock,
           responsePreferencesBlock,
@@ -1986,7 +1978,7 @@ export default function useChat() {
         let enhancedContent = '';
         const previousAssistant = [...historySource].reverse().find((m) => m?.role === 'assistant');
         const followingClarification = Boolean(pendingQuestion || previousAssistant?.isClarification);
-        const enhancerEligible = !followingClarification && !wantsImageRefinementFollowup && shouldRunEnhancer({
+        const enhancerEligible = !comparison && !followingClarification && !wantsImageRefinementFollowup && shouldRunEnhancer({
           content,
           interpretation: promptInterpretation,
           hasImages,
@@ -2058,11 +2050,11 @@ export default function useChat() {
           if (recentConversationContextBlock) {
             userContent = `${userContent}${recentConversationContextBlock}`;
           }
-          const effectiveWebSearch = retrievalPolicy.search;
+          const effectiveWebSearch = Boolean(comparison || retrievalPolicy.search);
           const definitionSubject = retrievalPolicy.definitionSubject || '';
           // A question about earlier sources is a reading task. A missing public
           // fact can warrant a targeted search, but never a side-effectful tool.
-          const responseModelTools = definitionSubject ? [] : priorResearch
+          const responseModelTools = definitionSubject || comparison ? [] : priorResearch
             ? allowedModelTools.filter(tool => tool.function.name === TOOL_NAMES.WEB_SEARCH)
             : allowedModelTools;
           let unresolvedDefinition = '';
@@ -2220,29 +2212,36 @@ export default function useChat() {
 
           // Web search injection — skip when an explicit document export is requested,
           // so unrelated search results don't override the attached/previous file context.
-          if (definitionSubject) {
+          if (comparison || definitionSubject) {
             setIsSearching(true);
             try {
               // User and project history stay local to the lookup decision.
-              const evidence = await searchWeb({
-                query: definitionSubject,
-                definitionSubject,
-                anchor: definitionSubject,
-                requireTextResults: true,
-                includeMedia: true,
-              }, { signal: researchController.signal, retryEmpty: true, attemptsPerQuery: 1 });
+              const query = comparison?.query || definitionSubject;
+              const searchOptions = { signal: researchController.signal, retryEmpty: true, attemptsPerQuery: 1 };
+              const evidence = comparison
+                ? await searchComparison(comparison, searchOptions)
+                : await searchWeb({ query, definitionSubject, anchor: definitionSubject, requireTextResults: true, includeMedia: true }, searchOptions);
+              if (!isCurrentRun()) return;
               if (evidence.results?.length) {
-                mediaForMessage = referenceMediaForSearch(evidence, definitionSubject);
+                mediaForMessage = referenceMediaForSearch(evidence, query);
                 groundingSearchData = evidence;
-                groundingSearchQuery = definitionSubject;
-                const records = evidence.results.map(({ title, url, snippet }, index) => ({ id: `S${index + 1}`, title, url, excerpt: snippet }));
-                userContent += `\n\nRetrieved public records for ${JSON.stringify(definitionSubject)}:\n${JSON.stringify(records)}`;
+                groundingSearchQuery = query;
+                const records = evidence.results.map(({ title, url, snippet }, index) => ({
+                  id: `S${index + 1}`, title, url, excerpt: comparison ? checkQuotedRates(snippet) : snippet,
+                }));
+                userContent += `\n\nRetrieved public records for ${JSON.stringify(query)}:\n${JSON.stringify(records)}`;
+              } else if (comparison) {
+                userContent += '\n\nThe comparison lookup returned no relevant sources. Identify what remains unverified. Do not invent rankings, performance or prices.';
               } else {
                 unresolvedDefinition = `I couldn’t verify what “${definitionSubject}” refers to in the public sources I found. Where did you see the name? A link or the surrounding sentence would help me identify it.`;
               }
             } catch (error) {
               if (researchController.signal.aborted || error?.name === 'AbortError' || !isCurrentRun()) return;
-              unresolvedDefinition = `I couldn’t verify “${definitionSubject}” because the web lookup failed. You can retry, or share the page where you saw the name.`;
+              if (comparison) {
+                userContent += '\n\nThe comparison lookup failed. Explain the gap, offer useful comparison criteria and avoid unverified rankings or prices.';
+              } else {
+                unresolvedDefinition = `I couldn’t verify “${definitionSubject}” because the web lookup failed. You can retry, or share the page where you saw the name.`;
+              }
             } finally {
               if (isCurrentRun()) setIsSearching(false);
             }
@@ -2447,7 +2446,7 @@ export default function useChat() {
             || needsFreshInformation(content)
           ));
 
-          const autoTaskCall = (resumeTask || (!priorResearch && !pendingQuestion && !definitionSubject && !desktopWorkspaceRequest.active && shouldRunAgentTask({
+          const autoTaskCall = (resumeTask || (!comparison && !priorResearch && !pendingQuestion && !definitionSubject && !desktopWorkspaceRequest.active && shouldRunAgentTask({
             text: content,
             explicitlyRequested: options.taskRequested === true,
             complexity: engineResult.classification?.complexity || 'low',
@@ -2477,7 +2476,9 @@ export default function useChat() {
           const finishTextRepair = async (sources, turns = history) => {
             attemptedTextRepair = true;
             setIsSearching(false);
-            return answerRejectedTool({ history: turns, sources, voice: Boolean(options.voice) }, sendChatMessage);
+            return answerRejectedTool({
+              history: turns, sources, voice: Boolean(options.voice), guidance: comparison ? comparisonGuidance : '',
+            }, sendChatMessage);
           };
           let requestedBrowserInspection = null;
           let requestedToolCall = websiteInspectionRequest
@@ -2589,7 +2590,7 @@ export default function useChat() {
                   ? { uid: user.uid, conversationId: convId, query: content } : undefined,
                 think: shouldThink,
                 tools: responseModelTools,
-                systemPrompt: priorResearch ? researchAnswerGuidance : definitionSubject ? buildSearchToolGuidance(retrievalPolicy) : undefined,
+                systemPrompt: comparison ? comparisonGuidance : priorResearch ? researchAnswerGuidance : definitionSubject ? buildSearchToolGuidance(retrievalPolicy) : undefined,
                 voice: Boolean(options.voice),
                 onThinking: (accumulated) => {
                   if (!isCurrentRun()) return;
@@ -2623,7 +2624,7 @@ export default function useChat() {
               });
               const sources = groundingSearchData?.results?.length ? groundingSearchData.results : priorResearch?.sources || [];
               const canRepair = !requestedDocumentFormat && !wantsImageGeneration && !wantsVideoGeneration
-                && canAnswerRejectedTool(content, sources.length > 0);
+                && canAnswerRejectedTool(routingGoal, sources.length > 0);
               if (canRepair && (sources.length || !requestedWebSearchQuery)) {
                 requestedWebSearchQuery = '';
                 fullText = await finishTextRepair(sources);
@@ -2711,7 +2712,7 @@ export default function useChat() {
           }
 
           const proposedToolCall = requestedToolCall || extractToolCall(fullText);
-          const disallowedTool = (definitionSubject && (proposedToolCall || requestedBrowserInspection || requestedWebSearchQuery))
+          const disallowedTool = ((comparison || definitionSubject) && (proposedToolCall || requestedBrowserInspection || requestedWebSearchQuery))
             || (!retrievalPolicy.allowSearchTool && (requestedWebSearchQuery || proposedToolCall?.name === TOOL_NAMES.WEB_SEARCH))
             || (!allowBrowserInspection && (requestedBrowserInspection || proposedToolCall?.name === TOOL_NAMES.BROWSER_INSPECT))
             || (proposedToolCall && !responseModelTools.some(tool => tool.function.name === proposedToolCall.name));
@@ -2723,8 +2724,8 @@ export default function useChat() {
               tool: proposedToolCall?.name,
             });
             const visibleAnswer = stripAllControlText(fullText);
-            if (priorResearch && !requestFailed && isCurrentRun()) {
-              fullText = await finishTextRepair(priorResearch.sources);
+            if ((priorResearch || comparison) && !requestFailed && isCurrentRun()) {
+              fullText = await finishTextRepair(priorResearch?.sources || groundingSearchData?.results || []);
             } else if (visibleAnswer.trim()) {
               fullText = visibleAnswer;
             } else if (!requestFailed && isCurrentRun()) {
@@ -3411,7 +3412,7 @@ export default function useChat() {
           // This path handles additional web.search calls explicitly requested
           // by MIRA when no prefetched result satisfied the turn.
           const explicitSearchRequest = extractWebSearchRequest(fullText);
-          if (!definitionSubject && retrievalPolicy.allowSearchTool && explicitSearchRequest?.query) {
+          if (!comparison && !definitionSubject && retrievalPolicy.allowSearchTool && explicitSearchRequest?.query) {
             if (requestedWebSearchQuery !== explicitSearchRequest.query) {
               diagnosticLog('search', 'web-search control detected after generation', {
                 runId,
@@ -3451,7 +3452,7 @@ export default function useChat() {
             if (requestedToolCall?.name === TOOL_NAMES.WEB_SEARCH) requestedToolCall = null;
           }
           const autoSearchEligible =
-            !definitionSubject && retrievalPolicy.allowSearchTool &&
+            !comparison && !definitionSubject && retrievalPolicy.allowSearchTool &&
             !isWorkplaceChat(convId) &&
             !requestFailed &&
             isCurrentRun() &&
@@ -3603,16 +3604,21 @@ export default function useChat() {
                   } catch (retryErr) {
                     if (retryErr?.name === 'AbortError' || !isCurrentRun()) return;
                     console.warn('Auto web-search retry failed:', retryErr?.message);
-                    retryText = buildEvidenceFallbackAnswer(fallbackData, fallbackQuery);
-                    diagnosticWarn('search', 'grounded regeneration failed; using evidence fallback', {
+                    retryText = '';
+                    diagnosticWarn('search', 'grounded regeneration failed; retrying with the collected passages', {
                       runId,
                       query: String(fallbackQuery).slice(0, 180),
                       error: retryErr?.message || 'Unknown regeneration error',
                     });
                   }
 
-                  if (retryText && retryText.trim() && isCurrentRun()) {
-                    fullText = stripAllControlText(retryText);
+                  if (!isCurrentRun()) return;
+                  fullText = stripAllControlText(retryText);
+                  if (isIncompleteSynthesis(fullText)) {
+                    // A provider can reject a native receipt even after the search succeeded.
+                    // Retry with the same evidence in plain text, without replaying the call.
+                    const plainHistory = [...history.slice(0, -1), { role: 'user', content: groundedUserContent }];
+                    fullText = await finishTextRepair(fallbackResults, plainHistory);
                   }
                 }
               } else if (requestedWebSearchQuery) {
@@ -3634,6 +3640,10 @@ export default function useChat() {
           }
 
           fullText = stripAllControlText(fullText);
+
+          if (comparison && !requestFailed && !attemptedTextRepair && isCurrentRun() && isIncompleteSynthesis(fullText)) {
+            fullText = await finishTextRepair(groundingSearchData?.results || []);
+          }
 
           // ── Grounded answer quality gate ──
           // Search can succeed while a weaker model still emits a disclaimer,
@@ -3737,7 +3747,7 @@ export default function useChat() {
 
           if (fullText) {
             // Strip + persist [REMEMBER: key=value] markers before display
-            fullText = (priorResearch || isWorkplaceChat(convId)) ? fullText.replace(/\[REMEMBER:[^\]]*\]/g, '') : processRememberMarkers(fullText);
+            fullText = (comparison || priorResearch || isWorkplaceChat(convId)) ? fullText.replace(/\[REMEMBER:[^\]]*\]/g, '') : processRememberMarkers(fullText);
             fullText = sanitizeMemoryLeakStyleResponse(fullText);
             fullText = polishAssistantAnswer(fullText, {
               grounded: Boolean(groundingSearchData),
@@ -3745,7 +3755,7 @@ export default function useChat() {
             if (priorResearch) {
               const sources = [...(groundingSearchData?.results || []), ...(mediaForMessage?.articles || []), ...priorResearch.sources];
               fullText = appendDefinitionSources(fullText, sources.map(source => ({ ...source, url: researchSourceUrl(source?.url) })), { showReferences: true });
-            } else if ((definitionSubject || recoveringToolLookup || groundingFreshnessRequested) && groundingSearchData) {
+            } else if ((comparison || definitionSubject || recoveringToolLookup || groundingFreshnessRequested) && groundingSearchData) {
               const sourceRecords = attemptedTextRepair
                 ? groundingSearchData.results.map(source => ({ url: researchSourceUrl(source?.url) }))
                 : groundingSearchData.results;
