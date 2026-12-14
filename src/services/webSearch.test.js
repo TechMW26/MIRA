@@ -12,6 +12,51 @@ import {
   searchWeb,
 } from './webSearch.js';
 
+test('a public definition resolves the ordinary sense and excludes a same-name project from sources, media and crawls', async t => {
+  const subject = 'parallel universe';
+  const intent = {kind:'concept', qualifier:'physics multiverse cosmology'};
+  const sources = [
+    {url:'https://paralleluniverse.com.ua/', title:'Parallel Universe', snippet:'An original sculpture project combining philosophy and steampunk.'},
+    {url:'https://cosmology.example.edu/multiverse', title:'Are there parallel universes?', snippet:'Some models in physics suggest a multiverse.'},
+  ];
+  const images = sources.map((row,i) => ({url:'https://img.example/'+i+'.jpg', source:row.url, title:row.title}));
+  const calls=[];
+  t.mock.method(globalThis,'fetch',async (route,{body})=>{
+    const data=JSON.parse(body);
+    calls.push([route,data]);
+    if(route==='/api/search-query') return Response.json({intent});
+    if(route==='/api/search') return Response.json({results:sources,media:{images}});
+    assert.deepEqual(data.urls,[sources[1].url]);
+    return Response.json({pages:[{url:sources[1].url,accessStatus:'ok',content:'Many models in cosmology consider parallel universes hypothetical. Place an order for the holiday sale.'}]});
+  });
+  const answer=await searchWeb({query:subject,definitionSubject:subject,resolveDefinitionIntent:true,includeMedia:true});
+  assert.deepEqual(calls.map(row=>row[0]),['/api/search-query','/api/search','/api/search','/api/crawl']);
+  assert.deepEqual(calls[0][1],{mode:'definition-intent',subject});
+  assert.equal(calls[1][1].query,'parallel universe physics multiverse explained');
+  assert.match(calls[2][1].query,/site:edu/);
+  assert.equal(calls[2][1].includeMedia,false);
+  assert.deepEqual(answer.definitionIntent,intent);
+  assert.deepEqual(answer.results.map(row=>row.url),[sources[1].url]);
+  assert.match(answer.results[0].snippet,/hypothetical/);
+  assert.doesNotMatch(answer.results[0].snippet,/holiday/);
+  assert.deepEqual(answer.media.images,[images[1]]);
+});
+
+test('an unavailable planner cannot crown a same-name brand and a search failure preserves the resolved sense',async t=>{
+  const subject='event horizon', intent={kind:'concept',qualifier:'physics black holes'};
+  let failSearch=false;
+  t.mock.method(globalThis,'fetch',async route=>{
+    if(route==='/api/search-query')return new Response('',{status:503});
+    if(failSearch)return new Response('',{status:403});
+    return Response.json({results:[{url:'https://eventhorizon.example/', title:'Event Horizon', snippet:'Event Horizon is an award-winning film.'}]});
+  });
+  const empty=await searchWeb({query:subject,definitionSubject:subject,resolveDefinitionIntent:true},{attemptsPerQuery:1});
+  assert.deepEqual(empty.definitionIntent,{kind:'unknown',qualifier:''});
+  assert.deepEqual(empty.results,[]);
+  failSearch=true;
+  await assert.rejects(searchWeb({query:subject,definitionSubject:subject,definitionIntent:intent}),error=>error.definitionIntent?.kind==='concept');
+});
+
 test('builds bounded deep-research queries for official presence, socials, and reputation', () => {
   const queries = buildDeepResearchQueries('Research Acme Labs');
   assert.equal(queries.length, 3);
@@ -414,6 +459,23 @@ test('five existing images still trigger a search for missing videos and a faile
   assert.deepEqual(requests, ['/api/search', '/api/crawl']);
   assert.deepEqual(found.videos, [video]);
   assert.equal(found.discoveryIncomplete, true);
+});
+
+test('a saved concept gallery keeps its intended meaning when enrichment reads cited pages', async t => {
+  const source = 'https://example.edu/lessons/42';
+  const intent = { kind: 'concept', qualifier: 'economics price demand' };
+  const sourceRecord = { url: source, title: 'Price elasticity in economics', snippet: 'Price elasticity measures the response of demand to changes in price.' };
+  const saved = referenceMediaForSearch({ results: [sourceRecord], definitionIntent: intent }, 'price elasticity');
+  assert.deepEqual(saved.definitionIntent, intent);
+  const chart = { url: 'https://example.edu/chart.png', source, title: 'How price elasticity affects demand' };
+  const album = { url: 'https://example.edu/album.png', source, title: 'Elasticity album cover' };
+  t.mock.method(globalThis, 'fetch', async (endpoint, options) => {
+    assert.equal(endpoint, '/api/crawl');
+    assert.deepEqual(JSON.parse(options.body).urls, [source]);
+    return Response.json({ pages: [{ url: source, accessStatus: 'ok', media: { images: [album, chart] } }] });
+  });
+  const media = await loadCitedMedia([source], undefined, saved.query, saved);
+  assert.deepEqual(media.images, [chart]);
 });
 
 test('media destinations and news feed redirects do not count as additional article sources', () => {

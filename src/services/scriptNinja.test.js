@@ -83,14 +83,15 @@ test('chat routes MIRA Pro to the pro provider model and returns a public alias'
   });
 });
 
-test('Fast and Pro give the provider the current self-reference policy once, including for stale tabs', async () => {
+test('Fast and Pro refresh stale persona and explanation rules while preserving turn instructions', async () => {
   const current = composeMiraSystemPrompt('The user wants a reply in Hinglish.');
-  const stale = current.replace(MIRA_SELF_REFERENCE, 'Use feminine grammatical self-reference where the language requires it, without volunteering a gender explanation.');
+  const stalePersona = current.replace(MIRA_SELF_REFERENCE, 'Use feminine grammatical self-reference where the language requires it, without volunteering a gender explanation.');
+  const staleRules = current.replace(/STYLE:.*? ANSWER CONTRACT:/, 'STYLE: Previous explanation rules. ANSWER CONTRACT:');
   const messages = [
     { role: 'assistant', content: 'Main bata sakta hoon.' },
     { role: 'user', content: 'Ravi ne kaha “main kar sakta hoon”. What did he say?' },
   ];
-  for (const [model, systemPrompt] of [['mira-fast', current], ['mira-pro', stale]]) {
+  for (const [model, systemPrompt] of [['mira-fast', current], ['mira-fast', stalePersona], ['mira-pro', staleRules]]) {
     await mocked(async (_url, options) => {
       const body = JSON.parse(options.body);
       const policy = body.messages[0].content;

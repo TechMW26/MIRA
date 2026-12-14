@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { buildAnchorScope } from './search.js';
+import { encyclopediaDefinitions } from './_encyclopedia.js';
 
 test('expands compact entity anchors before strict result and media matching', () => {
   assert.deepEqual(buildAnchorScope('AlgaeTree'), {
@@ -99,4 +100,39 @@ test('automatically fills both sparse media categories with distinct on-topic re
   fetched.length = 0;
   await run(false);
   assert.ok(fetched.every(url => !['/images/search', '/results', '/project'].includes(url.pathname)));
+});
+test('concept research keeps an exact-domain namesake out of both the answer sources and gallery', async t => {
+  const { POST } = await import('./search.js');
+  const science = 'https://example.edu/research/parallel-universes';
+  const art = 'https://paralleluniverse.com.ua/';
+  const rss = [
+    ['Parallel Universe', art, 'An original sculpture project blending philosophy and steampunk in Lviv.'],
+    ['Parallel universes in cosmology', science, 'In cosmology, a parallel universe is a hypothetical part of a multiverse.'],
+  ].map(([title, url, snippet]) => `<item><title>${title}</title><link>${url}</link><description>${snippet}</description></item>`).join('');
+  const fetched = [];
+  t.mock.method(globalThis, 'fetch', async input => {
+    const url = new URL(input);
+    fetched.push(url.href);
+    return new Response(url.hostname === 'www.bing.com' && url.pathname === '/search' ? '<rss>' + rss + '</rss>' : '{}');
+  });
+  const response = await POST(new Request('https://itsmira.cloud/api/search', { method: 'POST', body: JSON.stringify({
+    query: 'parallel universe physics cosmology multiverse', definitionSubject: 'parallel universe', anchor: 'parallel universe',
+    definitionIntent: { kind: 'concept', qualifier: 'physics cosmology multiverse' }, includeMedia: true,
+  }) }));
+  assert.equal(response.status, 200);
+  const { results, media } = await response.json();
+  assert.deepEqual(results.map(row => row.url), [science]);
+  assert.deepEqual(media.articles.map(row => row.url), [science]);
+  assert.ok(!fetched.includes(art));
+});
+test('reference lookup returns introductions from encyclopedia articles and skips disambiguation and external URLs', async t => {
+  const good={title:'Multiverse', fullurl:'https://en.wikipedia.org/wiki/Multiverse',extract:'An explanation of a hypothetical set of universes.'};
+  const bad={...good,title:'Parallel universe',pageprops:{disambiguation:''}};
+  t.mock.method(globalThis,'fetch',async url=>{
+    assert.equal(url.origin,'https://en.wikipedia.org');
+    assert.equal(url.searchParams.get('gsrsearch'),'parallel universe physics');
+    return Response.json({query:{pages:[bad,good,{...good,fullurl:'https://elsewhere.example/'}]}});
+  });
+  assert.deepEqual(await encyclopediaDefinitions('parallel universe',{qualifier:'physics cosmology'}),
+    [{title:good.title,url:good.fullurl,snippet:good.extract}]);
 });

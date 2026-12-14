@@ -3,12 +3,16 @@ import { distinctMedia, isArticleReference, MEDIA_TARGET } from './publisherMedi
 import { publicCitationUrl } from './referenceMedia.js';
 import {
   buildSearchQueryVariants,
+  conceptReferenceRelevant,
   matchedDefinitionName,
   extractSearchSubject,
   hasMatchingPublisher,
   normalizeSearchValue,
+  normalizeDefinitionIntent,
   rankDefinitionEvidence,
   selectDefinitionEvidence,
+  selectConceptEvidence,
+  usesTopicalDefinition,
   rankSearchResults,
 } from './searchRelevance.js';
 
@@ -144,12 +148,14 @@ async function searchWebOnce(payload = {}, options = {}) {
   } = options;
   const freshness = Boolean(payload?.freshness);
   const definitionSubject = String(payload.definitionSubject || '').trim();
+  const topical = usesTopicalDefinition(payload.definitionIntent);
   const variants = retryEmpty
     ? buildSearchRetryQueries(payload?.query, freshness)
     : [String(payload?.query || '').trim()].filter(Boolean);
   // Generic spelling corrections (for example "yaht" to "yacht") may change a name.
-  const queryVariants = definitionSubject && retryEmpty
-    ? [...new Set([definitionSubject, `"${definitionSubject}"`, ...variants])]
+  const queryVariants = topical
+    ? [...new Set([payload.query, ...(retryEmpty ? [`"${definitionSubject}" ${payload.definitionIntent.qualifier || 'meaning'}`] : [])])]
+    : definitionSubject && retryEmpty ? [...new Set([definitionSubject, `"${definitionSubject}"`, ...variants])]
     : variants;
 
   let lastPayload = null;
@@ -181,14 +187,12 @@ async function searchWebOnce(payload = {}, options = {}) {
           signal,
         });
         const data = await readSearchResponse(response);
-        const rankResults = definitionSubject ? selectDefinitionEvidence : rankSearchResults;
+        const clean = (Array.isArray(data?.results) ? data.results : []).map(cleanSearchResult);
         const rankedData = {
           ...data,
-          results: rankResults(
-            (Array.isArray(data?.results) ? data.results : []).map(cleanSearchResult),
-            relevanceQuery || payload.query,
-            8,
-          ),
+          results: topical ? selectConceptEvidence(clean, definitionSubject, payload.definitionIntent)
+            : definitionSubject ? selectDefinitionEvidence(clean, definitionSubject)
+            : rankSearchResults(clean, relevanceQuery || payload.query, 8),
         };
         lastPayload = rankedData;
         if (definitionSubject ? rankedData.results.length > 0 : hasUsefulSearchData(
@@ -335,7 +339,11 @@ export function referenceMediaForSearch(data, query) {
     const snippet = excerpts.get(article.url);
     return snippet && snippet !== article.title ? { ...article, snippet } : article;
   });
-  return Object.values(media).some(items => items.length) ? { ...media, query, galleryVersion: 2 } : null;
+  if (!Object.values(media).some(items => items.length)) return null;
+  return {
+    ...media, query, galleryVersion: 2,
+    ...(usesTopicalDefinition(data.definitionIntent) ? { definitionIntent: normalizeDefinitionIntent(data.definitionIntent) } : {}),
+  };
 }
 
 function definitionMedia(results, subject, media) {
@@ -421,6 +429,8 @@ function citedMediaSubject(urls, publicQuery, articles) {
 export async function loadCitedMedia(urls, signal, publicQuery = '', existing = {}) {
   urls = [...new Set(urls.map(publicCitationUrl).filter(Boolean))];
   const subject = citedMediaSubject(urls, publicQuery, existing?.articles);
+  const intent = existing?.definitionIntent && normalizeDefinitionIntent(existing.definitionIntent);
+  const topical = usesTopicalDefinition(intent);
   const collections = [];
   let readable = false;
   let discoveryFailed = false;
@@ -428,14 +438,25 @@ export async function loadCitedMedia(urls, signal, publicQuery = '', existing = 
     const media = mergeReferenceMedia(existing, ...collections);
     return Object.values(media).every(items => items.length >= MEDIA_TARGET);
   }
-  if (subject) {
+  function addMedia(media) {
+    if (!media) return;
+    if (!topical) { collections.push(media); return; }
+    const topic = extractSearchSubject(publicQuery);
+    collections.push(Object.fromEntries(['images', 'videos', 'articles'].map(key => [
+      key, (media[key] || []).filter(item => conceptReferenceRelevant(item, topic, intent)),
+    ])));
+  }
+  if (subject && (!topical || subject === extractSearchSubject(publicQuery))) {
     try {
       const found = await searchWeb({
         query: subject, definitionSubject: subject, includeMedia: true, anchor: subject, crawl: false,
+        // A stored qualifier may come from an older or edited message. Only
+        // reclassify the public subject verified against its citation URL.
+        ...(topical ? { resolveDefinitionIntent: true } : {}),
       }, { signal, retryEmpty: false, attemptsPerQuery: 1 });
       const citedHosts = new Set(urls.map(url => new URL(url).hostname.replace(/^www\./, '')));
       if (found.results.some(result => citedHosts.has(new URL(result.url).hostname.replace(/^www\./, '')))) {
-        collections.push(referenceMediaForSearch(found, subject));
+        addMedia(referenceMediaForSearch(found, subject));
         readable = true;
       }
     } catch {
@@ -464,7 +485,7 @@ export async function loadCitedMedia(urls, signal, publicQuery = '', existing = 
         || ['timed-out', 'rate-limited'].includes(page.accessStatus))) discoveryFailed = true;
     const available = pages.filter(page => page.accessStatus === 'ok');
     if (available.length) readable = true;
-    collections.push(...available.map(page => page.media));
+    available.forEach(page => addMedia(page.media));
   }
   if (!readable && !hasCoverage()) throw new Error('The cited pages could not be reached. Please try again.');
   const found = mergeReferenceMedia(...collections);
@@ -526,6 +547,97 @@ async function searchWebDeep(payload = {}, options = {}) {
 }
 
 export async function searchWeb(payload = {}, options = {}) {
+  const { resolveDefinitionIntent, ...request } = payload;
+  if (request.definitionSubject && (resolveDefinitionIntent || request.definitionIntent)) {
+    const intent = request.definitionIntent ? normalizeDefinitionIntent(request.definitionIntent)
+      : await lookupDefinitionIntent(request.definitionSubject, options.signal);
+    try {
+      const data = usesTopicalDefinition(intent)
+        ? await searchTopicalDefinition(request, options, intent)
+        : await searchWebEvidence(request, options);
+      return { ...data, definitionIntent: intent };
+    } catch (error) {
+      options.signal?.throwIfAborted();
+      if (error instanceof Error) error.definitionIntent = intent;
+      throw error;
+    }
+  }
+  return searchWebEvidence(request, options);
+}
+
+async function lookupDefinitionIntent(subject, signal) {
+  const timeout = AbortSignal.timeout(9000);
+  try {
+    const response = await fetch('/api/search-query', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mode: 'definition-intent', subject }),
+      signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+    });
+    return normalizeDefinitionIntent(response.ok ? (await response.json()).intent : null);
+  } catch {
+    signal?.throwIfAborted();
+    return normalizeDefinitionIntent();
+  }
+}
+
+async function searchTopicalDefinition(payload, options, intent) {
+  const subject = payload.definitionSubject;
+  const existingWords = new Set(normalizeSearchValue(subject).split(' '));
+  const extra = [...new Set(intent.qualifier.split(' ').filter(word => word && !existingWords.has(normalizeSearchValue(word))))];
+  // A short query finds introductory sources. All field terms remain
+  // available to rank the retrieved material and for a more specific retry.
+  const query = intent.kind === 'entity' ? [subject, ...extra].join(' ')
+    : [subject, ...extra.slice(0, 2), 'explained'].join(' ');
+  const scoped = { ...payload, anchor: subject, definitionIntent: intent };
+  const broad = searchWebOnce({ ...scoped, query }, options);
+  let data;
+  if (intent.kind === 'concept') {
+    // Gather an additional set of educational sources independently. A failed
+    // lookup must leave the other set available to answer the user.
+    const referenceQuery = [subject, intent.synonym || extra[0], '(site:edu OR site:gov OR site:ac.uk OR site:britannica.com)'].filter(Boolean).join(' ');
+    const [general, references] = await Promise.allSettled([
+      broad, searchWebOnce({ ...scoped, query: referenceQuery, referenceSearch: true, includeMedia: false }, { ...options, retryEmpty: false, attemptsPerQuery: 1 }),
+    ]);
+    options.signal?.throwIfAborted();
+    if (general.status === 'rejected' && references.status === 'rejected') throw general.reason;
+    data = general.value || references.value;
+    data.results = selectConceptEvidence([...(references.value?.results || []), ...(general.value?.results || [])], subject, intent);
+  } else {
+    data = await broad;
+  }
+  const sources = data.results;
+  if (payload.includeMedia) {
+    const media = mergeReferenceMedia(data.media);
+    const byUrl = new Map(sources.map(row => [row.url, row]));
+    const keep = item => {
+      const source = byUrl.get(item.source) || byUrl.get(item.url);
+      return conceptReferenceRelevant(source ? { ...item, snippet: source.snippet } : item, subject, intent);
+    };
+    data.media = Object.fromEntries(Object.entries(media).map(([key, items]) => [key, items.filter(keep)]));
+  }
+  if (!sources.length || payload.crawl === false) return data;
+
+  const deadline = AbortSignal.timeout(8000);
+  const signal = options.signal ? AbortSignal.any([options.signal, deadline]) : deadline;
+  let pages;
+  try {
+    pages = await crawlSearchResults(sources.slice(0, 3), signal);
+  } catch {
+    options.signal?.throwIfAborted();
+    return data;
+  }
+  const evidence = new Map(pages.filter(page => page.accessStatus === 'ok').map(page => [page.url, page]));
+  data.results = sources.map(source => {
+    const page = evidence.get(source.url);
+    const passages = cleanSearchEvidenceText(page?.content || '', 12000).split(/(?<=[.!?])\s+|\n+/)
+      .filter(snippet => conceptReferenceRelevant({ snippet, url: source.url }, subject, intent))
+      .join(' ').slice(0, 1600);
+    return passages ? { ...source, snippet: source.snippet + '\n' + passages, crawled: true } : source;
+  });
+  return data;
+}
+
+async function searchWebEvidence(payload, options) {
   if (payload?.deepResearch) return searchWebDeep(payload, options);
   let data = await searchWebOnce(payload, options);
   if (!payload.definitionSubject || !data.results?.length) return data;

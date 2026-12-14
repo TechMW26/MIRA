@@ -7,8 +7,12 @@ import {
   normalizePublishedAt,
   rankFreshResults,
 } from './_searchFreshness.js';
-import { expandCompoundWords, fuseSearchProviders, hasMatchingPublisher } from '../src/services/searchRelevance.js';
+import {
+  conceptReferenceRelevant, conflictsWithDefinitionTitle, expandCompoundWords, fuseSearchProviders, hasMatchingPublisher,
+  normalizeDefinitionIntent, selectConceptEvidence, usesTopicalDefinition,
+} from '../src/services/searchRelevance.js';
 import { searchJina } from './_jinaSearch.js';
+import { encyclopediaDefinitions } from './_encyclopedia.js';
 import { guardRequest } from './_requestSecurity.js';
 import { fetchPublisherMedia, selectPublisherPages } from './_publisherMedia.js';
 import { publicMediaUrl, publisherVideo, distinctMedia, isArticleReference, MEDIA_TARGET } from '../src/services/publisherMedia.js';
@@ -516,24 +520,26 @@ export async function POST(req) {
   const guarded = guardRequest(req, { limit: 30, windowMs: 60_000, key: 'search' });
   if (guarded) return guarded;
   try {
-    const { query, relevanceQuery, definitionSubject, includeMedia = true, mediaQuery, anchor, strictAnchor = false, freshness = false } = await req.json();
+    const { query, relevanceQuery, definitionSubject, definitionIntent, referenceSearch, includeMedia = true, mediaQuery, anchor, strictAnchor = false, freshness = false } = await req.json();
     if (!query?.trim()) return new Response(JSON.stringify({ error: 'Query required', results: [] }), { status: 400 });
     const searchQuery = query.trim();
     const definition = typeof definitionSubject === 'string' ? definitionSubject.trim().slice(0, 100) : '';
+    const intent = definition && definitionIntent ? normalizeDefinitionIntent(definitionIntent) : null;
+    const topical = Boolean(intent && usesTopicalDefinition(intent));
     const mediaSearchQuery = String(mediaQuery || searchQuery).trim();
     const anchorScope = buildAnchorScope(anchor || mediaSearchQuery);
     const shouldFetchMedia = includeMedia !== false;
     // Definition answers describe one documented referent, so their gallery
     // comes from the same evidence pages used to identify it.
-    const searchMediaIndependently = shouldFetchMedia && !definition;
+    const searchMediaIndependently = shouldFetchMedia && (!definition || topical);
     const fresh = detectFreshnessIntent(searchQuery, freshness);
     const window = freshnessWindow(searchQuery);
 
     // A review- or price-specific query can return only third-party articles.
     // Look up the supplied media subject itself so its own gallery is reachable.
-    const lookupSubject = shouldFetchMedia && (anchor || mediaQuery) && anchorScope.phrase &&
+    const lookupSubject = shouldFetchMedia && !topical && (anchor || mediaQuery) && anchorScope.phrase &&
       normalizeSearchText(anchorScope.phrase) !== normalizeSearchText(searchQuery);
-    const [jina, brave, google, bingWeb, bing, gnews, ddg, ddgHtml, videos, bingImages, instagram, publisherJina, publisherBing] = await Promise.all([
+    const [jina, brave, google, bingWeb, bing, gnews, ddg, ddgHtml, videos, bingImages, instagram, publisherJina, publisherBing, encyclopedia] = await Promise.all([
       searchJina(searchQuery),
       searchBrave(searchQuery, fresh, window),
       searchGoogle(searchQuery, fresh, window),
@@ -544,12 +550,14 @@ export async function POST(req) {
       searchDDGHtml(searchQuery),
       searchMediaIndependently ? searchYouTube(mediaSearchQuery, anchorScope, strictAnchor) : null,
       searchMediaIndependently ? searchBingImages(mediaSearchQuery, anchorScope, strictAnchor) : null,
-      searchMediaIndependently ? searchInstagram(mediaSearchQuery) : null,
+      searchMediaIndependently && !topical ? searchInstagram(mediaSearchQuery) : null,
       lookupSubject ? searchJina(anchorScope.phrase, { signal: req.signal }) : null,
       lookupSubject ? searchBingWeb(anchorScope.phrase, AbortSignal.any([req.signal, AbortSignal.timeout(5000)])) : null,
+      referenceSearch === true && intent?.kind === 'concept' ? encyclopediaDefinitions(definition, intent, req.signal) : null,
     ]);
 
     const providerGroups = [
+      { provider: 'encyclopedia', results: encyclopedia, weight: 1 },
       { provider: 'jina', results: jina, weight: 4 },
       { provider: 'brave', results: brave, weight: 3 },
       { provider: 'google', results: google, weight: 3 },
@@ -560,7 +568,9 @@ export async function POST(req) {
       { provider: 'google-news', results: gnews, weight: fresh ? 2.5 : 1 },
     ];
     const rankingQuery = String(relevanceQuery || anchor || searchQuery).trim();
-    let results = fuseSearchProviders(providerGroups, rankingQuery, 10, definition);
+    let results = topical
+      ? selectConceptEvidence(providerGroups.flatMap(group => group.results || []), definition, intent)
+      : fuseSearchProviders(providerGroups, rankingQuery, 10, definition);
     if (fresh) results = rankFreshResults(results, window);
     else results = results.slice(0, 8);
     const activeProviders = providerGroups.filter((group) => group.results?.length).map((group) => group.provider);
@@ -572,14 +582,17 @@ export async function POST(req) {
 
     // Search providers have already resolved these URLs. Avoid blocking the
     // response on a second HEAD request to every result; only enrich media.
-    const mediaCandidates = [...results, ...[...(publisherJina || []), ...(publisherBing || []), ...providerGroups.flatMap(group => group.results || [])]
+    const mediaCandidates = topical ? results : [...results, ...[...(publisherJina || []), ...(publisherBing || []), ...providerGroups.flatMap(group => group.results || [])]
       .filter(item => hasMatchingPublisher([item], anchorScope.phrase))];
     const publisherSubject = definition || (hasMatchingPublisher(mediaCandidates, anchorScope.phrase) ? anchorScope.phrase : '');
-    const { pages, entityHost } = selectPublisherPages(mediaCandidates, publisherSubject);
-    const mediaEvidence = definition ? pages : mediaCandidates;
+    const { pages, entityHost } = selectPublisherPages(mediaCandidates, topical ? '' : publisherSubject);
+    const mediaEvidence = definition && !topical ? pages : mediaCandidates;
+    // An explainer can use a synonym throughout the article, including its
+    // lead image caption. Read its declared media using the selected title.
+    const mediaPages = topical ? results.filter(row => isArticleReference(row.url)).slice(0, MEDIA_TARGET) : pages;
     const publisherMedia = shouldFetchMedia
-      ? await Promise.all(pages.filter(page => !publisherVideo(page.url))
-        .map(page => fetchPublisherMedia(page, definition || anchorScope.phrase, req.signal, Boolean(entityHost))))
+      ? await Promise.all(mediaPages.filter(page => !publisherVideo(page.url))
+        .map(page => fetchPublisherMedia(page, topical ? page.title : definition || anchorScope.phrase, req.signal, Boolean(entityHost))))
       : [];
     const sourceImages = publisherMedia.flatMap(media => media.images);
     const sourceVideos = publisherMedia.flatMap(media => media.videos);
@@ -639,8 +652,24 @@ export async function POST(req) {
       mergedVideos.push({ ...v, source: v.source || v.url });
     }
 
-    const media = { videos: distinctMedia(mergedVideos), images: distinctMedia(mergedImages), articles: distinctMedia(articleMedia) };
-    if (shouldFetchMedia && pages.length && Object.values(media).some(items => items.length < MEDIA_TARGET)) {
+    // Exact titles can also belong to songs, companies or artworks. Filter
+    // before taking the gallery limit so relevant media have room to appear.
+    const evidenceUrls = new Set(mediaPages.map(page => page.url));
+    const onTopic = item => !conflictsWithDefinitionTitle(item.title, definition, intent)
+      && (evidenceUrls.has(item.source) || conceptReferenceRelevant(item, definition, intent));
+    const topicalMedia = items => distinctMedia(topical ? items.filter(onTopic) : items);
+    const media = { videos: topicalMedia(mergedVideos), images: topicalMedia(mergedImages), articles: distinctMedia(articleMedia) };
+    if (shouldFetchMedia && topical && results.length && (media.images.length < MEDIA_TARGET || media.videos.length < MEDIA_TARGET)) {
+      const signal = AbortSignal.any([req.signal, AbortSignal.timeout(4000)]);
+      const [images, clips] = await Promise.all([
+        media.images.length < MEDIA_TARGET ? searchBingImages(mediaSearchQuery + ' illustrations', anchorScope, false, signal) : null,
+        media.videos.length < MEDIA_TARGET ? searchJina(mediaSearchQuery + ' site:youtube.com/watch', { signal }) : null,
+      ]);
+      media.images = topicalMedia([...media.images, ...(images || [])]);
+      media.videos = distinctMedia([...media.videos, ...(clips || []).filter(onTopic)
+        .map(item => publisherVideo(item.url, item.title, item.url)).filter(item => item && !BLOCKED_VIDEO_IDS.has(item.videoId))]);
+    }
+    if (shouldFetchMedia && !topical && pages.length && Object.values(media).some(items => items.length < MEDIA_TARGET)) {
       const subject = definition || anchorScope.phrase || searchQuery;
       // Optional galleries must leave enough of the function lifetime to return
       // the retrieved evidence to the answer, even when a secondary source stalls.

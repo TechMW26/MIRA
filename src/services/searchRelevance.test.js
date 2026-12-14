@@ -1,13 +1,56 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { definitionLookupScope } from './retrievalPolicy.js';
 import {
   extractSearchSubject,
   extractDefinitionSubject,
   fuseSearchProviders,
   rankDefinitionEvidence,
   selectDefinitionEvidence,
+  selectConceptEvidence,
+  conceptReferenceRelevant,
+  normalizeDefinitionIntent,
   rankSearchResults,
 } from './searchRelevance.js';
+
+test('a failed topic classification still rejects a movie recap for a neutral definition', () => {
+  const item = { title: 'The Butterfly Effect 2004 Movie Explained', snippet: 'The butterfly effect is a film about alternate endings.', url: 'https://example.org/story' };
+  assert.equal(conceptReferenceRelevant(item, 'butterfly effect', { kind: 'unknown', qualifier: '' }), false);
+  assert.equal(conceptReferenceRelevant(item, 'The Butterfly Effect movie', { kind: 'entity', qualifier: 'film movie' }), true);
+});
+
+test('independent explanations match the intended sense, including synonyms and plurals', () => {
+  const art = { url:'https://paralleluniverse.com.ua/', title:'Parallel Universe', snippet:'Original art project exploring human choice through sculpture.' };
+  const astronomy = { url:'https://cosmology.example.edu/multiverse', title:'The multiverse', snippet:'Cosmology considers the possibility of many universes in some models.' };
+  const physics = { url:'https://physics.example/journal', title:'Could parallel universes exist?', snippet:'Parallel universes are hypothetical. Researchers discuss multiverse models in physics.' };
+  const namesake = { url:'https://awards.example/gallery', title:'Parallel Universe in Lviv', snippet:'A design award for this sculpture and art project.' };
+  const movies = {url:'https://film.example/gallery',title:'Hollywood movies about parallel universes',snippet:'Explore the best multiverse stories inspired by quantum physics.'};
+  const records = [art, astronomy, physics, namesake, movies];
+  const concept = {kind:'concept', qualifier:'physics multiverse cosmology'};
+  assert.deepEqual(new Set(selectConceptEvidence(records, 'parallel universe', concept).map(row=>row.url)), new Set([astronomy.url, physics.url]));
+  const explicit = {kind:'entity', qualifier:'sculpture art Lviv'};
+  assert.deepEqual(new Set(selectConceptEvidence(records, 'Parallel Universe', explicit).map(row=>row.url)), new Set([art.url, namesake.url]));
+  assert.deepEqual(selectConceptEvidence([art], 'parallel universe', normalizeDefinitionIntent()), []);
+  assert.deepEqual(normalizeDefinitionIntent({kind:'concept',qualifier:'site:example.org'}), {kind:'unknown',qualifier:''});
+});
+
+test('an explicitly disambiguated namesake cannot support a definition merely by mentioning its keywords', () => {
+  const sky = {url:'https://science.example.edu/eclipse',title:'Eclipses of the Sun and Moon',snippet:'Astronomy describes what happens during an eclipse.'};
+  const software = {url:'https://example.org/wiki/Eclipse_(software)',title:'Eclipse (software) - Wikipedia',snippet:'Eclipse developers once described eclipsing Sun Microsystems. The Java tools share the name eclipse.'};
+  assert.deepEqual(selectConceptEvidence([software,sky],'Eclipse',{kind:'concept',qualifier:'astronomy eclipse sun moon'}),[sky]);
+  assert.deepEqual(selectConceptEvidence([software,sky],'Eclipse',{kind:'entity',qualifier:'software Java'}),[software]);
+});
+
+test('definition scope retains a named work with its public location and artist while keeping private references local', () => {
+  const subject='Parallel Universe art project in Lviv by Ihor Yaskevych';
+  const request='What is the '+subject+'?';
+  assert.equal(extractDefinitionSubject(request),subject);
+  assert.deepEqual(definitionLookupScope(request),{subject,localOnly:false});
+  assert.deepEqual(definitionLookupScope(request.replace('the Parallel','my private Parallel')),{subject:'',localOnly:true});
+  const exhibition={url:'https://paralleluniverse.com.ua/en/',title:'Parallel Universe',snippet:'An original art project by Ihor Yaskevych in Lviv, Ukraine.'};
+  const sky={url:'https://science.example.edu/universe',title:'Parallel Universe model',snippet:'Physical models in cosmology suggest other universes.'};
+  assert.deepEqual(selectConceptEvidence([sky,exhibition],subject,{kind:'entity',qualifier:'art project Lviv Ihor Yaskevych'}),[exhibition]);
+});
 
 test('a definition cannot borrow technology, pilots or owners from a namesake', () => {
   const product = {title:'BrightForge', snippet:'BrightForge makes portable furnaces.',url:'https://brightforge.in/'};

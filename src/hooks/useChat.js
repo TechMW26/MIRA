@@ -2052,6 +2052,7 @@ export default function useChat() {
           }
           const effectiveWebSearch = Boolean(comparison || retrievalPolicy.search);
           const definitionSubject = retrievalPolicy.definitionSubject || '';
+          let definitionIntent;
           // A question about earlier sources is a reading task. A missing public
           // fact can warrant a targeted search, but never a side-effectful tool.
           const responseModelTools = definitionSubject || comparison ? [] : priorResearch
@@ -2220,8 +2221,9 @@ export default function useChat() {
               const searchOptions = { signal: researchController.signal, retryEmpty: true, attemptsPerQuery: 1 };
               const evidence = comparison
                 ? await searchComparison(comparison, searchOptions)
-                : await searchWeb({ query, definitionSubject, anchor: definitionSubject, requireTextResults: true, includeMedia: true }, searchOptions);
+                : await searchWeb({ query, definitionSubject, resolveDefinitionIntent: true, anchor: definitionSubject, requireTextResults: true, includeMedia: true }, searchOptions);
               if (!isCurrentRun()) return;
+              definitionIntent = evidence.definitionIntent;
               if (evidence.results?.length) {
                 mediaForMessage = referenceMediaForSearch(evidence, query);
                 groundingSearchData = evidence;
@@ -2232,13 +2234,18 @@ export default function useChat() {
                 userContent += `\n\nRetrieved public records for ${JSON.stringify(query)}:\n${JSON.stringify(records)}`;
               } else if (comparison) {
                 userContent += '\n\nThe comparison lookup returned no relevant sources. Identify what remains unverified. Do not invent rankings, performance or prices.';
+              } else if (definitionIntent?.kind !== 'entity') {
+                userContent += '\n\nThe search found no suitable references. If the term has a familiar established meaning, explain that background and say the web check was inconclusive. If you cannot identify it confidently, ask what the user means. Omit citations.';
               } else {
                 unresolvedDefinition = `I couldn’t verify what “${definitionSubject}” refers to in the public sources I found. Where did you see the name? A link or the surrounding sentence would help me identify it.`;
               }
             } catch (error) {
               if (researchController.signal.aborted || error?.name === 'AbortError' || !isCurrentRun()) return;
+              definitionIntent = error.definitionIntent;
               if (comparison) {
                 userContent += '\n\nThe comparison lookup failed. Explain the gap, offer useful comparison criteria and avoid unverified rankings or prices.';
+              } else if (definitionIntent?.kind !== 'entity') {
+                userContent += '\n\nThe web lookup failed. If the meaning is clear, explain familiar background and state that the live check was unavailable. If the meaning is unclear, ask for context. Omit citations.';
               } else {
                 unresolvedDefinition = `I couldn’t verify “${definitionSubject}” because the web lookup failed. You can retry, or share the page where you saw the name.`;
               }
@@ -2473,11 +2480,12 @@ export default function useChat() {
           let requestedWebSearchQuery = '';
           let recoveringToolLookup = false;
           let attemptedTextRepair = false;
+          const definitionGuidance = definitionSubject ? buildSearchToolGuidance({ ...retrievalPolicy, definitionIntent }) : undefined;
           const finishTextRepair = async (sources, turns = history) => {
             attemptedTextRepair = true;
             setIsSearching(false);
             return answerRejectedTool({
-              history: turns, sources, voice: Boolean(options.voice), guidance: comparison ? comparisonGuidance : '',
+              history: turns, sources, voice: Boolean(options.voice), guidance: comparison ? comparisonGuidance : definitionGuidance,
             }, sendChatMessage);
           };
           let requestedBrowserInspection = null;
@@ -2590,7 +2598,7 @@ export default function useChat() {
                   ? { uid: user.uid, conversationId: convId, query: content } : undefined,
                 think: shouldThink,
                 tools: responseModelTools,
-                systemPrompt: comparison ? comparisonGuidance : priorResearch ? researchAnswerGuidance : definitionSubject ? buildSearchToolGuidance(retrievalPolicy) : undefined,
+                systemPrompt: comparison ? comparisonGuidance : priorResearch ? researchAnswerGuidance : definitionGuidance,
                 voice: Boolean(options.voice),
                 onThinking: (accumulated) => {
                   if (!isCurrentRun()) return;
@@ -2681,7 +2689,7 @@ export default function useChat() {
                       desktopCoding: desktopWorkspaceRequest.active,
                       think: false,
                       tools: [],
-                      systemPrompt: definitionSubject ? buildSearchToolGuidance(retrievalPolicy) : undefined,
+                      systemPrompt: definitionGuidance,
                     },
                   );
                   fullText = groundedRetry.trim() || buildEvidenceFallbackAnswer(

@@ -35,6 +35,27 @@ function restoreProviderEnv(original) {
   restore('DEEPSEEK_API_KEY', original.deepSeekApiKey);
 }
 
+test('the sense classifier sends only the public subject and disregards invalid planner instructions', async t => {
+  const env = saveProviderEnv();
+  t.after(() => restoreProviderEnv(env));
+  process.env.MIRA_OPENAI_BASE_URL = 'https://mira-query.test/v1';
+  process.env.MIRA_API_TOKEN = 'fixture';
+  const subject = 'event horizon', classification = {kind:'concept',qualifier:'black holes relativity'};
+  let returned = classification;
+  t.mock.method(globalThis, 'fetch', async (_, options) => {
+    const messages = JSON.parse(options.body).messages;
+    assert.match(messages.at(-1).content, /event horizon/);
+    assert.doesNotMatch(messages.at(-1).content, /private note/);
+    return Response.json({choices:[{message:{content:JSON.stringify(returned)}}]});
+  });
+  const body = {mode:'definition-intent', subject, context:'private note'};
+  let response = await POST(plannerRequest(body,'definition-sense-test'));
+  assert.deepEqual(await response.json(), {intent:classification});
+  returned = {kind:'concept',qualifier:'site:other.example'};
+  response = await POST(plannerRequest(body,'definition-sense-test'));
+  assert.deepEqual(await response.json(), {intent:{kind:'unknown',qualifier:''}});
+});
+
 test('forms fallback queries from the latest user message only', () => {
   assert.equal(fallbackSearchQuery('Do you know about algaetree?'), 'algaetree');
   assert.equal(fallbackSearchQuery('Tell me about Project Zephyr.'), 'Project Zephyr');

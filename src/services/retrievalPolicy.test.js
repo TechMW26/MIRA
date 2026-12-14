@@ -63,6 +63,21 @@ test('classifier hints leave text search decisions to the model', () => {
   });
 });
 
+test('researched explanations follow the intended meaning and only cite matching records', () => {
+  const question = { definitionSubject: 'Mercury' };
+  const concept = buildSearchToolGuidance({ ...question, definitionIntent: { kind: 'concept', qualifier: 'Untrusted text' } });
+  const entity = buildSearchToolGuidance({ ...question, definitionIntent: { kind: 'entity' } });
+  assert.match(concept, /concrete example/);
+  assert.match(concept, /no suitable source/);
+  assert.match(entity, /specific subject/);
+  assert.doesNotMatch(entity, /established background from knowledge/);
+  for (const guidance of [concept, entity, buildSearchToolGuidance(question)]) {
+    assert.match(guidance, /Cite only supplied records/);
+    assert.match(guidance, /Select sources silently/);
+    assert.doesNotMatch(guidance, /Untrusted text|two or three sentences suffice/);
+  }
+});
+
 test('explicit media needs prioritize the model search tool', () => {
   assert.deepEqual(decideRetrievalPolicy({ mediaRequested: true }), {
     search: true,

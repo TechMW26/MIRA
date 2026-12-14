@@ -77,7 +77,12 @@ export function extractDefinitionSubject(query = '') {
     if (!match) continue;
     const subject = match[1].replace(/^(?:(?:the )?meaning of |(?:a|an|the) )/i, '')
       .replace(/^["“‘'`]+|["”’'`]+$/g, '').trim();
-    if (subject && subject.length <= 100 && subject.split(' ').length <= 8
+    const wordCount = subject.split(' ').length;
+    // Titles accompanied by an artist and place need room for both. Keep the
+    // wider shape limited to named works with explicit attribution.
+    const namedWork = wordCount <= 14 && /\b(?:art project|installation|sculpture|painting|exhibition|album|novel|film|book|play|opera|composition|poem)\b/i.test(subject)
+      && /\bby \p{Lu}[\p{L}\p{M}'’-]*(?: \p{Lu}[\p{L}\p{M}'’-]*){0,3}$/u.test(subject);
+    if (subject && subject.length <= 100 && (wordCount <= 8 || namedWork)
       && !/[?!;\n]|:\/\//.test(subject)) return subject;
   }
   return '';
@@ -161,6 +166,128 @@ export function hasMatchingPublisher(results, subject) {
   const name = definitionWords(subject).join('');
   return results.some(record => URL.canParse(record.url)
     && matchesPublisherName(new URL(record.url).hostname.replace(/^www\./, ''), name));
+}
+
+// The planner supplies search vocabulary only. Never use its output as an
+// answer, URL, provider query operator, or instruction to the model.
+export function normalizeDefinitionIntent(value) {
+  const unknown = { kind: 'unknown', qualifier: '' };
+  if (!value || !['concept', 'entity', 'unknown'].includes(value.kind)) return unknown;
+  const qualifier = String(value.qualifier || '').normalize('NFKC').trim();
+  if (qualifier.length > 90 || qualifier.split(/\s+/).length > 8
+      || /[^\p{L}\p{M}\p{N}\s-]/u.test(qualifier)) return unknown;
+  if (value.kind === 'unknown' || (value.kind === 'concept' && !qualifier)) return unknown;
+  const synonym = typeof value.synonym === 'string' ? value.synonym.normalize('NFKC').trim() : '';
+  return {
+    kind: value.kind, qualifier: qualifier.replace(/\s+/g, ' '),
+    ...(value.kind === 'concept' && synonym.length <= 60 && /^[\p{L}\p{M}\p{N}-]+(?: [\p{L}\p{M}\p{N}-]+){0,3}$/u.test(synonym) ? { synonym } : {}),
+  };
+}
+
+export function usesTopicalDefinition(intent) {
+  return Boolean(intent && (intent.kind !== 'entity' || intent.qualifier));
+}
+
+function topicalWords(text) {
+  return normalizeSearchValue(text).split(' ').filter(word => word.length > 1 && !STOPWORDS.has(word))
+    .map(word => word.length > 4 ? word.replace(/ies$/, 'y').replace(/([^s])s$/, '$1') : word);
+}
+
+// Entertainment listings and galleries often repeat the name of a concept
+// throughout a headline. They can illustrate an explicitly requested work,
+// but cannot substantiate a neutral explanation of the subject.
+const referenceGenres = [
+  { title: /\b(?:hollywood|movies?|film reviews?|box office|trailers?|tv shows?|tv series|video games?)\b/i, domain: /\b(?:cinema|movies?|films?|television|screenwriting|gaming|video games?|animation)\b/i },
+  { title: /\b(?:in fiction|in pop culture|comics?|fan fiction|marvel|fandom)\b/i, domain: /\b(?:novels?|stories|literature|literary|comics?|marvel|pop culture|narrative)\b/i },
+  { title: /\b(?:lyrics|discography|albums?|concert tickets)\b/i, domain: /\b(?:music|songs?|albums?|artists?|lyrics|concerts?)\b/i },
+  { title: /\b(?:art project|artwork|sculpture|web design awards?|awwwards)\b/i, domain: /\b(?:arts?|sculpture|design|exhibition|gallery)\b/i },
+];
+
+function isReferenceHost(host) {
+  if (/(?:^|\.)academia\.edu$/i.test(host)) return false;
+  return /\.(?:edu(?:\.[a-z]{2})?|gov(?:\.[a-z]{2})?|ac\.[a-z]{2})$|(?:^|\.)(?:wikipedia\.org|britannica\.com)$/i.test(host);
+}
+
+export function conflictsWithDefinitionTitle(title, subject, intent) {
+  // Even on a planner outage, an unrelated film or art award cannot
+  // substantiate a bare definition merely because the titles coincide.
+  const field = subject + ' ' + intent.qualifier;
+  return referenceGenres.some(rule => rule.title.test(title || '') && !rule.domain.test(field));
+}
+
+function conceptScore(item, subject, intent) {
+  const title = String(item.title || '');
+  const titleTerms = topicalWords(title);
+  const articleTerms = [...titleTerms, ...topicalWords(item.snippet || item.description)];
+  const titleWords = new Set(titleTerms);
+  const words = new Set(articleTerms);
+  const requestedTerms = topicalWords(subject);
+  const subjectWords = new Set(requestedTerms);
+  const qualifiers = new Set(topicalWords(intent.qualifier).filter(term => intent.kind === 'entity' || !subjectWords.has(term)));
+  if (conflictsWithDefinitionTitle(title, subject, intent)) return 0;
+  if (intent.kind === 'concept') {
+    const parenthetical = title.match(/\(([^()]+)\)(?:\s*[-|–].*)?$/)?.[1];
+    if (parenthetical && !topicalWords(parenthetical).some(word => subjectWords.has(word) || qualifiers.has(word))) return 0;
+  }
+  const count = (terms, haystack) => [...terms].filter(term => haystack.has(term)).length;
+  const subjectHits = count(subjectWords, words);
+  const qualifierHits = count(qualifiers, words);
+  const synonym = topicalWords(intent.synonym).join(' ');
+  const text = ' ' + articleTerms.join(' ') + ' ';
+  const hasSynonym = synonym && text.includes(' ' + synonym + ' ');
+  const topicHeading = titleTerms.length > 0 && titleTerms.every(term => qualifiers.has(term));
+  if (qualifiers.size && !qualifierHits) return 0;
+  // A shared field and a word like "universe" are insufficient evidence
+  // about a parallel universe. Require the term itself or its named synonym.
+  if (intent.kind === 'concept' && subjectHits < Math.ceil(subjectWords.size * 0.8) && !hasSynonym && !topicHeading) return 0;
+  if (intent.kind === 'entity' && subjectHits < Math.ceil(subjectWords.size * 0.65)) return 0;
+  if (!subjectHits && qualifierHits < 2 && !hasSynonym) return 0;
+  if (!qualifiers.size && subjectHits < Math.ceil(subjectWords.size * 0.7)) return 0;
+  const url = URL.canParse(item.url) ? new URL(item.url) : null;
+  const host = url?.hostname || '';
+  const independentReference = isReferenceHost(host);
+  // On a planner outage, a term appearing in a publisher's own name is
+  // insufficient to identify the ordinary meaning of the question.
+  if (intent.kind === 'unknown' && !independentReference && (
+    hasMatchingPublisher([item], subject)
+    || !/\b(?:definition|meaning|refers to|defined as|explained|is (?:an? |the )|are (?:a |the ))\b/i.test([item.title, item.snippet].join(' '))
+  )) return 0;
+  const exact = text.includes(` ${requestedTerms.join(' ')} `);
+  const instructional = /\b(?:what (?:is|are)|explained|introduction|anatomy|definition|overview|meaning)\b/i.test(item.title);
+  return 1 + Math.min(qualifierHits, 4) + count(qualifiers, titleWords)
+    + subjectHits / Math.max(subjectWords.size, 1) * 3 + Number(exact) * 3
+    + Number(independentReference) * 5 + Number(instructional) * 2;
+}
+
+export function conceptReferenceRelevant(item, subject, intent) {
+  return conceptScore(item, subject, intent) > 0;
+}
+
+export function selectConceptEvidence(results = [], subject, intent, limit = 8) {
+  const seenUrls = new Set();
+  const hosts = new Map();
+  const candidates = results.flatMap(result => {
+    if (!URL.canParse(result.url)) return [];
+    const url = new URL(result.url);
+    if (!/^https?:$/.test(url.protocol) || url.username || url.password) return [];
+    const excerpt = normalizeSearchValue(result.snippet);
+    if (excerpt.length < 16 || /^(?:sign in|log in|enable javascript|access denied|just a moment|verify you are human)\b/.test(excerpt)) return [];
+    const score = conceptScore(result, subject, intent);
+    return score ? [{ result, score, host: url.hostname.replace(/^www\./, '') }] : [];
+  }).sort((a, b) => b.score - a.score);
+  // A social caption or aggregator headline has little usable passage text.
+  // Prefer the article on its publisher when independent pages are available.
+  const articles = candidates.filter(({ host }) => !/(^|\.)(?:facebook\.com|instagram\.com|x\.com|tiktok\.com|quora\.com|reddit\.com|youtube\.com|news\.google\.com|msn\.com|academia\.edu|medium\.com|researchgate\.net)$/i.test(host));
+  const strong = articles.filter(({host}) => isReferenceHost(host));
+  const ranked = intent.kind === 'concept' && new Set(strong.map(item => item.host)).size >= 2 ? strong
+    : articles.length ? articles : candidates;
+  return ranked.filter(({ result, host }) => {
+    const id = searchResultIdentity(result);
+    if (seenUrls.has(id) || (hosts.get(host) || 0) >= 2) return false;
+    seenUrls.add(id);
+    hosts.set(host, (hosts.get(host) || 0) + 1);
+    return true;
+  }).slice(0, limit).map(({ result }) => result);
 }
 
 function definitionScore(result, subject) {
