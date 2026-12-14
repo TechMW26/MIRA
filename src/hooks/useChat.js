@@ -107,10 +107,10 @@ import {
 import { buildSearchToolGuidance, decideRetrievalPolicy, declinesWebResearch, definitionLookupScope, usesOnlyExistingSources } from '../services/retrievalPolicy.js';
 import {
   cleanImagePrompt,
-  imagePromptSeed,
   resolveImageSceneContext,
   normalizeImageGenerationOutput,
 } from '../services/imagePrompt.js';
+import { persistGeneratedImageAsset } from '../services/generatedImage.js';
 import {
   buildAssistantIdentityResponse,
   buildGreetingResponse,
@@ -709,43 +709,6 @@ function extractImageGenerationPrompt(content = '') {
   const match = String(content || '').match(IMAGE_GEN_PATTERN);
   const prompt = cleanImagePrompt(match?.[1] || '');
   return prompt || '';
-}
-
-async function persistGeneratedImageAsset({
-  prompt,
-  userId,
-  conversationId,
-  messageId,
-  allowNsfw = false,
-  referenceImage = '',
-}) {
-  const cleanPrompt = cleanImagePrompt(prompt);
-  if (!cleanPrompt || !userId || !conversationId || !messageId) return null;
-
-  const response = await fetch('/api/media', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      action: 'persist-image',
-      prompt: cleanPrompt,
-      unsafe: Boolean(allowNsfw),
-      userId,
-      conversationId,
-      messageId,
-      width: 1280,
-      height: 1280,
-      seed: imagePromptSeed(cleanPrompt),
-      ...(referenceImage ? { referenceImage } : {}),
-    }),
-  });
-
-  if (!response.ok) {
-    const text = await response.text().catch(() => '');
-    throw new Error(`Persist image failed (${response.status}) ${text}`.trim());
-  }
-
-  const payload = await response.json();
-  return payload?.image || null;
 }
 
 function getFileExtension(name = '') {
@@ -3395,21 +3358,15 @@ export default function useChat() {
                   userId: user.uid,
                   conversationId: convId,
                   messageId: assistantMsgId,
-                  allowNsfw: false,
+                  signal: researchController.signal,
                   referenceImage: wantsImageRefinementFollowup ? previousImageReference : '',
                 });
-                if (!persistedImage?.url) throw new Error('Image persistence returned no asset URL.');
-                if (persistedImage?.url) {
-                  generatedMediaForMessage = {
-                    images: [persistedImage],
-                    generation,
-                  };
-                }
+                if (!isCurrentRun()) return;
+                generatedMediaForMessage = { images: [persistedImage], generation };
               } catch (persistErr) {
-                console.warn('Generated image persistence failed:', persistErr?.message);
-                // Never leave a generation marker that the renderer can fetch
-                // again with a different result after persistence fails.
-                fullText = 'The image could not be saved. Please retry image generation.';
+                if (researchController.signal.aborted || !isCurrentRun()) return;
+                // Store plain text on failure so reopening the chat never launches a new generation.
+                fullText = persistErr.message;
                 generatedMediaForMessage = null;
               }
             }

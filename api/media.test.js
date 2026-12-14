@@ -1,6 +1,36 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { signMediaPath, verifyMediaPath } from './media.js';
+import { handlePersistImage, POST, signMediaPath, verifyMediaPath } from './media.js';
+
+const requestBody = {
+  action: 'persist-image', prompt: 'Create an image of a flying elephant',
+  userId: 'test-user', conversationId: 'test-chat', messageId: 'test-message',
+};
+const imageBytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a6V8AAAAASUVORK5CYII=', 'base64');
+
+function setTestEnv(t, key, value) {
+  const original = process.env[key];
+  if (value === undefined) delete process.env[key];
+  else process.env[key] = value;
+  t.after(() => {
+    if (original === undefined) delete process.env[key];
+    else process.env[key] = original;
+  });
+}
+
+function mockImageProvider(t, responder) {
+  setTestEnv(t, 'POLLINATIONS_API_KEY', 'test-provider-key');
+  setTestEnv(t, 'BLOB_READ_WRITE_TOKEN', 'test-storage-token');
+  return t.mock.method(globalThis, 'fetch', responder ?? (() => Response.json({
+    data: [{ b64_json: imageBytes.toString('base64'), media_type: 'image/png' }],
+  })));
+}
+
+function mediaRequest() {
+  return new Request('https://example.test/api/media', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(requestBody),
+  });
+}
 
 test('media deletion tokens are bound to one exact generated path', () => {
   const previous = process.env.MIRA_MEDIA_SIGNING_SECRET;
@@ -15,4 +45,66 @@ test('media deletion tokens are bound to one exact generated path', () => {
     if (previous === undefined) delete process.env.MIRA_MEDIA_SIGNING_SECRET;
     else process.env.MIRA_MEDIA_SIGNING_SECRET = previous;
   }
+});
+
+test('the media API preserves generation failures and withholds upstream details', async t => {
+  const provider = mockImageProvider(t, () => Response.json({ error: 'private upstream details' }, { status: 401 }));
+  const response = await POST(mediaRequest());
+  assert.equal(response.status, 503);
+  assert.equal(response.headers.get('x-mira-upstream-status'), '401');
+  const payload = await response.json();
+  assert.equal(payload.code, 'provider_authentication_failed');
+  assert.doesNotMatch(payload.error, /private upstream details/);
+  assert.equal(provider.mock.callCount(), 1);
+  assert.notEqual(new URL(provider.mock.calls[0].arguments[0]).hostname, 'example.test');
+});
+
+test('missing storage configuration returns a storage code before generating', async t => {
+  setTestEnv(t, 'BLOB_READ_WRITE_TOKEN', undefined);
+  const provider = t.mock.method(globalThis, 'fetch', assert.fail);
+  const response = await POST(mediaRequest());
+  assert.equal(response.status, 503);
+  assert.equal((await response.json()).code, 'storage_not_configured');
+  assert.equal(provider.mock.callCount(), 0);
+});
+
+test('stores the exact generated image once with its correct type, retention and deletion token', async t => {
+  const provider = mockImageProvider(t);
+  const writes = [];
+  const { signal } = new AbortController();
+  const response = await handlePersistImage(requestBody, {
+    signal,
+    save: async (pathname, bytes, options) => {
+      writes.push({ pathname, bytes: Buffer.from(bytes), options });
+      return { url: `https://blob.example.test/${pathname}` };
+    },
+  });
+
+  assert.equal(response.status, 200);
+  assert.equal(writes.length, 1);
+  assert.equal(provider.mock.callCount(), 1);
+  const { image } = await response.json();
+  assert.deepEqual(writes[0].bytes, imageBytes);
+  assert.equal(writes[0].options.contentType, 'image/png');
+  assert.equal(writes[0].options.abortSignal, signal);
+  assert.match(image.pathname, /^generated\/test-user\/test-chat\/\d+-test-message\.png$/);
+  assert.equal(image.pathname, writes[0].pathname);
+  assert.equal(image.url, `https://blob.example.test/${image.pathname}`);
+  assert.equal(image.contentType, 'image/png');
+  assert.equal(image.provider, 'pollinations');
+  assert.equal(image.mode, 'generate');
+  assert.equal(image.expiresAt - image.createdAt, 30 * 24 * 60 * 60 * 1000);
+  assert.equal(verifyMediaPath(image.pathname, image.deleteToken), true);
+});
+
+test('upload failures return a storage error without exposing SDK messages or an image URL', async t => {
+  mockImageProvider(t);
+  const response = await handlePersistImage(requestBody, {
+    save: async () => { throw new Error('private storage transport details'); },
+  });
+  assert.equal(response.status, 503);
+  const payload = await response.json();
+  assert.equal(payload.code, 'storage_write_failed');
+  assert.doesNotMatch(payload.error, /private storage transport details/);
+  assert.equal(payload.image, undefined);
 });

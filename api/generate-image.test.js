@@ -1,9 +1,25 @@
-import test from 'node:test';
+import test, { beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   buildPollinationsPayload,
+  generateImageResponse,
   GET,
 } from './generate-image.js';
+
+const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aRxkAAAAASUVORK5CYII=';
+
+beforeEach((t) => {
+  const originalImageKey = process.env.POLLINATIONS_IMAGE_API_KEY;
+  const originalSharedKey = process.env.POLLINATIONS_API_KEY;
+  delete process.env.POLLINATIONS_IMAGE_API_KEY;
+  process.env.POLLINATIONS_API_KEY = 'test-key';
+  t.after(() => {
+    if (originalImageKey === undefined) delete process.env.POLLINATIONS_IMAGE_API_KEY;
+    else process.env.POLLINATIONS_IMAGE_API_KEY = originalImageKey;
+    if (originalSharedKey === undefined) delete process.env.POLLINATIONS_API_KEY;
+    else process.env.POLLINATIONS_API_KEY = originalSharedKey;
+  });
+});
 
 test('uses Klein for fresh images and cannot accept a client-selected model', () => {
   const payload = buildPollinationsPayload({
@@ -34,7 +50,7 @@ test('requires a server-side Pollinations key', async () => {
   try {
     const response = await GET(new Request('http://localhost/api/generate-image?prompt=an%20elephant'));
     assert.equal(response.status, 503);
-    assert.match((await response.json()).error, /POLLINATIONS_API_KEY/);
+    assert.equal((await response.json()).code, 'provider_not_configured');
   } finally {
     if (originalKey === undefined) delete process.env.POLLINATIONS_API_KEY;
     else process.env.POLLINATIONS_API_KEY = originalKey;
@@ -50,7 +66,7 @@ test('posts a fresh generation to Pollinations with Klein and bearer authenticat
     requests.push({ url: String(url), options, body: JSON.parse(options.body) });
     return new Response(JSON.stringify({
       created: Date.now(),
-      data: [{ b64_json: Buffer.from([137, 80, 78, 71]).toString('base64'), media_type: 'image/png' }],
+      data: [{ b64_json: PNG, media_type: 'image/jpeg' }],
       usage: {},
     }), { status: 200, headers: { 'content-type': 'application/json' } });
   };
@@ -58,6 +74,8 @@ test('posts a fresh generation to Pollinations with Klein and bearer authenticat
   try {
     const response = await GET(new Request('http://localhost/api/generate-image?prompt=an%20elephant'));
     assert.equal(response.status, 200);
+    assert.equal(response.headers.get('content-type'), 'image/png');
+    assert.deepEqual(Buffer.from(await response.arrayBuffer()), Buffer.from(PNG, 'base64'));
     assert.equal(response.headers.get('x-mira-image-mode'), 'generate');
     assert.equal(requests.length, 1);
     assert.equal(requests[0].url, 'https://gen.pollinations.ai/v1/images/generations');
@@ -128,4 +146,45 @@ test('surfaces rejected provider credentials without retrying', async () => {
     if (originalKey === undefined) delete process.env.POLLINATIONS_API_KEY;
     else process.env.POLLINATIONS_API_KEY = originalKey;
   }
+});
+
+test('returns the provider balance error to the persistence flow without retrying', async (t) => {
+  const upstream = t.mock.method(globalThis, 'fetch', async () => new Response('private provider details', { status: 402 }));
+  const response = await generateImageResponse({ prompt: 'a flying elephant' });
+  assert.equal(response.status, 503);
+  assert.equal(response.headers.get('x-mira-upstream-status'), '402');
+  assert.deepEqual(await response.json(), {
+    code: 'provider_balance_required',
+    error: 'The image provider account requires additional balance.',
+  });
+  assert.equal(upstream.mock.callCount(), 1);
+});
+
+test('prefers the dedicated server image key without changing the shared key', async (t) => {
+  process.env.POLLINATIONS_IMAGE_API_KEY = 'image-only-test-credential';
+  const upstream = t.mock.method(globalThis, 'fetch', async () => Response.json({ data: [{ b64_json: PNG }] }));
+  const response = await generateImageResponse({ prompt: 'a flying elephant' });
+  assert.equal(response.status, 200);
+  assert.equal(upstream.mock.calls[0].arguments[1].headers.Authorization, 'Bearer image-only-test-credential');
+});
+
+test('rejects non-image bytes even when the provider labels them as PNG', async (t) => {
+  t.mock.method(globalThis, 'fetch', async () => Response.json({
+    data: [{ b64_json: Buffer.from('<html>Provider error</html>').toString('base64'), media_type: 'image/png' }],
+  }));
+  const response = await generateImageResponse({ prompt: 'a flying elephant' });
+  assert.equal(response.status, 502);
+  assert.equal((await response.json()).code, 'provider_request_failed');
+});
+
+test('cancelling a generation stops provider retries', async (t) => {
+  const controller = new AbortController();
+  const upstream = t.mock.method(globalThis, 'fetch', async (_url, { signal }) => {
+    controller.abort();
+    signal.throwIfAborted();
+  });
+  const response = await generateImageResponse({ prompt: 'a flying elephant', signal: controller.signal });
+  assert.equal(response.status, 499);
+  assert.equal((await response.json()).code, 'request_aborted');
+  assert.equal(upstream.mock.callCount(), 1);
 });

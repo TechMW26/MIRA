@@ -1,17 +1,22 @@
 import { put, del } from '@vercel/blob';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { guardRequest } from './_requestSecurity.js';
+import { generateImageResponse } from './generate-image.js';
 
 const RETENTION_DAYS = 30;
 const RETENTION_MS = RETENTION_DAYS * 24 * 60 * 60 * 1000;
 const MAX_PROMPT_CHARS = 4000;
 const NSFW_PROMPT_PATTERN = /\b(nude|nudity|naked|explicit|erotic|porn|pornographic|xxx|18\+|lewd|nsfw|genitals?|penis|vagina|sex|sexual|breasts?|nipples?)\b/i;
 const INVALID_PROMPT_PATTERN = /(?:^|\[)(?:using tools?|mira_tool)|^(?:\.{2,}|…+|image|picture|photo|generated image)$/i;
+const IMAGE_EXTENSIONS = new Map([
+  ['image/jpeg', 'jpg'], ['image/jpg', 'jpg'], ['image/png', 'png'],
+  ['image/webp', 'webp'], ['image/gif', 'gif'], ['image/avif', 'avif'],
+]);
 
 function json(payload, status = 200) {
   return new Response(JSON.stringify(payload), {
     status,
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
   });
 }
 
@@ -23,23 +28,6 @@ function cleanPrompt(value = '') {
 
 function safeId(value = '') {
   return String(value || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 120);
-}
-
-function promptSeed(value = '') {
-  let hash = 2166136261;
-  for (const char of String(value || '')) {
-    hash ^= char.charCodeAt(0);
-    hash = Math.imul(hash, 16777619);
-  }
-  return ((hash >>> 0) % 999999) + 1;
-}
-
-function buildImagePath({ userId, conversationId, messageId }) {
-  const ts = Date.now();
-  const uid = safeId(userId) || 'anon';
-  const cid = safeId(conversationId) || 'chat';
-  const mid = safeId(messageId) || 'msg';
-  return `generated/${uid}/${cid}/${ts}-${mid}.jpg`;
 }
 
 function mediaSigningSecret() {
@@ -60,94 +48,69 @@ export function verifyMediaPath(pathname, token) {
   return left.length === right.length && timingSafeEqual(left, right);
 }
 
-async function fetchGeneratedImage(req, {
-  prompt,
-  seed = 1,
-  width = 1280,
-  height = 1280,
-  unsafe = false,
-  referenceImage = '',
-}) {
-  const origin = new URL(req.url).origin;
-  const params = new URLSearchParams({
-    prompt,
-    seed: String(seed),
-    width: String(width),
-    height: String(height),
-    unsafe: unsafe ? '1' : '0',
-  });
-  if (referenceImage) params.set('referenceImage', referenceImage);
-  const response = await fetch(`${origin}/api/generate-image?${params.toString()}`);
-  if (!response.ok) {
-    const text = await response.text().catch(() => '');
-    throw new Error(`Image generation failed (${response.status}) ${text}`.trim());
-  }
-  const contentType = response.headers.get('content-type') || 'image/jpeg';
-  const safety = String(response.headers.get('x-mira-safety') || '').toLowerCase() === 'unsafe' ? 'unsafe' : 'safe';
-  const bytes = await response.arrayBuffer();
-  if (!bytes || bytes.byteLength === 0) {
-    throw new Error('Generated image is empty');
-  }
-  const mode = String(response.headers.get('x-mira-image-mode') || '').toLowerCase() === 'edit'
-    ? 'edit'
-    : 'generate';
-  return { bytes, contentType, safety, mode };
-}
-
-async function handlePersistImage(req, body) {
+export async function handlePersistImage(body, { save = put, signal } = {}) {
   const prompt = cleanPrompt(body?.prompt || '');
   const userId = safeId(body?.userId || '');
   const conversationId = safeId(body?.conversationId || '');
   const messageId = safeId(body?.messageId || '');
 
-  if (!prompt) return json({ error: 'Missing prompt' }, 400);
+  if (!prompt) return json({ error: 'Missing prompt', code: 'invalid_prompt' }, 400);
   if (prompt.length < 3 || INVALID_PROMPT_PATTERN.test(prompt)) {
-    return json({ error: 'The generated image prompt is incomplete.' }, 400);
+    return json({ error: 'The generated image prompt is incomplete.', code: 'invalid_prompt' }, 400);
   }
   if (!userId || !conversationId || !messageId) {
     return json({ error: 'userId, conversationId and messageId are required' }, 400);
   }
 
-  const suppliedSeed = Number(body?.seed);
-  const seed = Number.isFinite(suppliedSeed) && suppliedSeed > 0 ? suppliedSeed : promptSeed(prompt);
-  const width = Number(body?.width || 1280) || 1280;
-  const height = Number(body?.height || 1280) || 1280;
-  const unsafe = body?.unsafe === true || body?.unsafe === '1';
+  if (!String(process.env.BLOB_READ_WRITE_TOKEN || '').trim()) {
+    return json({ error: 'Image storage is not configured.', code: 'storage_not_configured' }, 503);
+  }
   const referenceImage = String(body?.referenceImage || '').trim();
-
-  const { bytes, contentType, safety, mode } = await fetchGeneratedImage(req, {
-    prompt,
-    seed,
-    width,
-    height,
-    unsafe,
-    referenceImage,
+  const response = await generateImageResponse({
+    prompt, width: body?.width || 1280, height: body?.height || 1280, referenceImage, signal,
   });
+  if (!response.ok) return response;
 
+  const contentType = response.headers.get('content-type')?.split(';')[0].trim().toLowerCase();
+  const extension = IMAGE_EXTENSIONS.get(contentType);
+  const bytes = await response.arrayBuffer();
+  if (!extension || !bytes.byteLength) {
+    return json({ error: 'The image provider returned an invalid image.', code: 'provider_request_failed' }, 502);
+  }
+  const safety = response.headers.get('x-mira-safety');
+  const mode = response.headers.get('x-mira-image-mode') === 'edit' ? 'edit' : 'generate';
   const promptMarkedNsfw = NSFW_PROMPT_PATTERN.test(prompt);
   const nsfw = safety === 'unsafe' || promptMarkedNsfw;
   const effectiveSafety = nsfw ? 'unsafe' : 'safe';
 
-  const pathname = buildImagePath({ userId, conversationId, messageId });
-  const blob = await put(pathname, bytes, {
-    access: 'public',
-    addRandomSuffix: false,
-    contentType,
-    cacheControlMaxAge: RETENTION_MS / 1000,
-  });
+  const createdAt = Date.now();
+  const pathname = `generated/${userId}/${conversationId}/${createdAt}-${messageId}.${extension}`;
+  let blob;
+  try {
+    blob = await save(pathname, bytes, {
+      access: 'public',
+      addRandomSuffix: false,
+      contentType,
+      cacheControlMaxAge: RETENTION_MS / 1000,
+      abortSignal: signal,
+    });
+  } catch {
+    if (signal?.aborted) return json({ error: 'The image request was cancelled.', code: 'request_aborted' }, 499);
+    return json({ error: 'The generated image could not be saved to storage.', code: 'storage_write_failed' }, 503);
+  }
 
-  const expiresAt = Date.now() + RETENTION_MS;
+  const expiresAt = createdAt + RETENTION_MS;
   const deleteToken = signMediaPath(pathname);
   return json({
     image: {
       url: blob.url,
       pathname,
       contentType,
-      provider: 'pollinations',
+      provider: response.headers.get('x-mira-image-provider') || 'pollinations',
       prompt,
       safety: effectiveSafety,
       nsfw,
-      createdAt: Date.now(),
+      createdAt,
       expiresAt,
       mode,
       ...(deleteToken ? { deleteToken } : {}),
@@ -183,14 +146,14 @@ export async function POST(req) {
     const action = String(body?.action || '').trim();
 
     if (action === 'persist-image') {
-      return await handlePersistImage(req, body);
+      return await handlePersistImage(body, { signal: req.signal });
     }
     if (action === 'delete') {
       return await handleDelete(body);
     }
 
     return json({ error: 'Unsupported action' }, 400);
-  } catch (error) {
-    return json({ error: error?.message || 'Media request failed' }, 500);
+  } catch {
+    return json({ error: 'The media request could not be completed.', code: 'media_request_failed' }, 500);
   }
 }

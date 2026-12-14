@@ -1,8 +1,8 @@
 export const config = { maxDuration: 60 };
+import { setTimeout as delay } from 'node:timers/promises';
 import { guardRequest } from './_requestSecurity.js';
 
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
-const ALLOWED_MIME = /^image\/(png|jpe?g|webp|gif|avif)$/i;
 const DEFAULT_SIZE = 1024;
 const MAX_PROMPT_CHARS = 4000;
 const MAX_REFERENCE_URL_CHARS = 4096;
@@ -17,10 +17,6 @@ const POLLINATIONS_ORIGIN = String(process.env.POLLINATIONS_API_URL || 'https://
 const POLLINATIONS_GENERATIONS_URL = `${POLLINATIONS_ORIGIN}/v1/images/generations`;
 const FRESH_IMAGE_MODEL = 'klein';
 const EDIT_IMAGE_MODEL = 'kontext';
-
-function sleep(ms) {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
 
 function compactPrompt(value = '') {
   const compact = String(value || '').replace(/\s+/g, ' ').trim();
@@ -62,17 +58,16 @@ export function buildPollinationsPayload({ prompt, width, height, referenceImage
   };
 }
 
-async function fetchGenerationWithRetries(payload, pollinationsKey) {
-  let lastResponse = null;
-  let lastError = null;
-
+async function fetchGenerationWithRetries(payload, pollinationsKey, signal) {
   for (let attempt = 0; attempt < UPSTREAM_RETRY_ATTEMPTS; attempt += 1) {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), UPSTREAM_TIMEOUT_MS);
+    signal?.throwIfAborted();
+    const timeout = AbortSignal.timeout(UPSTREAM_TIMEOUT_MS);
+    const attemptSignal = signal ? AbortSignal.any([timeout, signal]) : timeout;
+    const lastAttempt = attempt === UPSTREAM_RETRY_ATTEMPTS - 1;
     try {
       const upstream = await fetch(POLLINATIONS_GENERATIONS_URL, {
         method: 'POST',
-        signal: controller.signal,
+        signal: attemptSignal,
         redirect: 'follow',
         headers: {
           Authorization: `Bearer ${pollinationsKey}`,
@@ -84,132 +79,106 @@ async function fetchGenerationWithRetries(payload, pollinationsKey) {
         },
         body: JSON.stringify(payload),
       });
-      clearTimeout(timeout);
-
-      if (upstream.ok) return upstream;
-      lastResponse = upstream;
-      if (!RETRYABLE_STATUS.has(upstream.status) || attempt === UPSTREAM_RETRY_ATTEMPTS - 1) {
+      if (upstream.ok || !RETRYABLE_STATUS.has(upstream.status) || lastAttempt) {
         return upstream;
       }
-      await sleep(900 + (attempt * 900));
+      await upstream.body?.cancel().catch(() => {});
     } catch (error) {
-      clearTimeout(timeout);
-      lastError = error;
-      if (attempt === UPSTREAM_RETRY_ATTEMPTS - 1) break;
-      await sleep(900 + (attempt * 900));
+      if (lastAttempt || signal?.aborted) throw error;
     }
+    await delay(900 + attempt * 900, undefined, { signal });
   }
-
-  if (lastResponse) return lastResponse;
-  if (lastError) throw lastError;
   throw new Error('Image generation failed');
 }
 
-function detectImageMime(bytes, declaredMime = '') {
-  const normalized = String(declaredMime || '').split(';')[0].trim().toLowerCase();
-  if (ALLOWED_MIME.test(normalized)) return normalized;
-  if (bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) return 'image/png';
+function detectImageMime(bytes) {
+  if (bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))) return 'image/png';
   if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'image/jpeg';
-  if (String.fromCharCode(...bytes.slice(0, 4)) === 'RIFF' && String.fromCharCode(...bytes.slice(8, 12)) === 'WEBP') return 'image/webp';
-  if (String.fromCharCode(...bytes.slice(0, 3)) === 'GIF') return 'image/gif';
+  if (bytes.toString('ascii', 0, 4) === 'RIFF' && bytes.toString('ascii', 8, 12) === 'WEBP') return 'image/webp';
+  if (/^GIF8[79]a$/.test(bytes.toString('ascii', 0, 6))) return 'image/gif';
+  if (bytes.toString('ascii', 4, 8) === 'ftyp' && bytes.length >= 16) {
+    const boxSize = Math.min(bytes.readUInt32BE(0), bytes.length);
+    for (let offset = 8; offset + 4 <= boxSize; offset += 4) {
+      if (offset !== 12 && /^(avif|avis)$/.test(bytes.toString('ascii', offset, offset + 4))) return 'image/avif';
+    }
+  }
   return '';
 }
 
 async function decodeImageResponse(upstream) {
-  const payload = await upstream.json().catch(() => null);
+  const payload = await upstream.json();
   const item = payload?.data?.[0];
   const encoded = String(item?.b64_json || '').replace(/^data:image\/[a-z0-9.+-]+;base64,/i, '');
   if (!encoded || !/^[a-z0-9+/=\s]+$/i.test(encoded)) {
     throw new Error('Pollinations returned no image data');
   }
-  const bytes = Uint8Array.from(Buffer.from(encoded, 'base64'));
+  const bytes = Buffer.from(encoded, 'base64');
   if (bytes.byteLength === 0 || bytes.byteLength > MAX_IMAGE_BYTES) {
     throw new Error('Generated image has an invalid size');
   }
-  const contentType = detectImageMime(bytes, item?.media_type);
+  const contentType = detectImageMime(bytes);
   if (!contentType) throw new Error('Pollinations returned an unsupported image format');
   return { bytes, contentType };
 }
 
-async function upstreamFailureResponse(upstream) {
-  await upstream.body?.cancel?.().catch?.(() => {});
-  const authenticationFailed = upstream.status === 401 || upstream.status === 403;
-  const paymentRequired = upstream.status === 402;
-  const rateLimited = upstream.status === 429;
-  const error = authenticationFailed
-    ? 'The image provider rejected its server credential.'
-    : paymentRequired
-      ? 'The image provider account requires additional balance.'
-      : rateLimited
-        ? 'The image provider is temporarily rate limited.'
-        : 'The image provider could not complete the request.';
-  return new Response(JSON.stringify({
-    error,
-    code: authenticationFailed
-      ? 'provider_authentication_failed'
-      : paymentRequired
-        ? 'provider_balance_required'
-        : rateLimited
-          ? 'provider_rate_limited'
-          : 'provider_request_failed',
-  }), {
-    status: authenticationFailed || paymentRequired || rateLimited ? 503 : 502,
+function failureResponse(status, code, error, headers = {}) {
+  return new Response(JSON.stringify({ error, code }), {
+    status,
     headers: {
       'Content-Type': 'application/json',
       'Cache-Control': 'no-store',
-      'X-MIRA-Upstream-Status': String(upstream.status),
+      ...headers,
     },
   });
 }
 
-export async function GET(req) {
-  const guarded = guardRequest(req, { limit: 12, windowMs: 60_000, key: 'generate-image' });
-  if (guarded) return guarded;
-  const url = new URL(req.url);
-  const rawPrompt = compactPrompt(url.searchParams.get('prompt') || '');
+async function upstreamFailureResponse(upstream) {
+  await upstream.body?.cancel?.().catch?.(() => {});
+  const headers = { 'X-MIRA-Upstream-Status': String(upstream.status) };
+  switch (upstream.status) {
+    case 401:
+    case 403:
+      return failureResponse(503, 'provider_authentication_failed', 'The image provider rejected its server credential.', headers);
+    case 402:
+      return failureResponse(503, 'provider_balance_required', 'The image provider account requires additional balance.', headers);
+    case 429:
+      return failureResponse(503, 'provider_rate_limited', 'The image provider is temporarily rate limited.', headers);
+    default:
+      return failureResponse(502, 'provider_request_failed', 'The image provider could not complete the request.', headers);
+  }
+}
+
+export async function generateImageResponse({ prompt, width, height, referenceImage = '', signal }) {
+  const rawPrompt = compactPrompt(prompt);
   if (!rawPrompt) {
-    return new Response(JSON.stringify({ error: 'Missing prompt' }), {
-      status: 400,
-      headers: { 'Content-Type': 'application/json' },
-    });
+    return failureResponse(400, 'invalid_prompt', 'Missing prompt');
   }
   if (rawPrompt.length < 3 || INVALID_PROMPT_PATTERN.test(rawPrompt)) {
-    return new Response(JSON.stringify({ error: 'The image prompt is incomplete.' }), {
-      status: 400,
-      headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
-    });
+    return failureResponse(400, 'invalid_prompt', 'The image prompt is incomplete.');
   }
   if (NSFW_PROMPT_PATTERN.test(rawPrompt)) {
-    return new Response(JSON.stringify({ error: 'This prompt is blocked by the image safety policy.' }), {
-      status: 400,
-      headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
-    });
+    return failureResponse(400, 'prompt_blocked', 'This prompt is blocked by the image safety policy.');
   }
 
-  const referenceImage = normalizeReferenceImage(url.searchParams.get('referenceImage') || '');
-  if (referenceImage === null) {
-    return new Response(JSON.stringify({ error: 'The reference image URL is invalid.' }), {
-      status: 400,
-      headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
-    });
+  const normalizedReference = normalizeReferenceImage(referenceImage);
+  if (normalizedReference === null) {
+    return failureResponse(400, 'invalid_reference', 'The reference image URL is invalid.');
   }
 
-  const pollinationsKey = String(process.env.POLLINATIONS_API_KEY || '').trim();
+  const pollinationsKey = process.env.POLLINATIONS_IMAGE_API_KEY?.trim()
+    || process.env.POLLINATIONS_API_KEY?.trim();
   if (!pollinationsKey) {
-    return new Response(JSON.stringify({ error: 'POLLINATIONS_API_KEY is not configured.' }), {
-      status: 503,
-      headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
-    });
+    return failureResponse(503, 'provider_not_configured', 'The image provider is not configured.');
   }
 
   try {
     const payload = buildPollinationsPayload({
       prompt: rawPrompt,
-      width: boundedSize(url.searchParams.get('width')),
-      height: boundedSize(url.searchParams.get('height')),
-      referenceImage,
+      width: boundedSize(width),
+      height: boundedSize(height),
+      referenceImage: normalizedReference,
     });
-    const upstream = await fetchGenerationWithRetries(payload, pollinationsKey);
+    const upstream = await fetchGenerationWithRetries(payload, pollinationsKey, signal);
     if (!upstream.ok) {
       return upstreamFailureResponse(upstream);
     }
@@ -223,14 +192,27 @@ export async function GET(req) {
         'Access-Control-Allow-Origin': '*',
         'X-MIRA-Safety': 'safe',
         'X-MIRA-Image-Provider': 'pollinations',
-        'X-MIRA-Image-Mode': referenceImage ? 'edit' : 'generate',
+        'X-MIRA-Image-Mode': normalizedReference ? 'edit' : 'generate',
       },
     });
   } catch (error) {
-    const timedOut = error?.name === 'AbortError';
-    return new Response(JSON.stringify({ error: timedOut ? 'Image generation timed out' : 'Image generation failed' }), {
-      status: timedOut ? 504 : 502,
-      headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
-    });
+    if (signal?.aborted) return failureResponse(499, 'request_aborted', 'The image request was cancelled.');
+    const timedOut = error?.name === 'TimeoutError' || error?.name === 'AbortError';
+    return timedOut
+      ? failureResponse(504, 'provider_timeout', 'Image generation timed out.')
+      : failureResponse(502, 'provider_request_failed', 'Image generation failed.');
   }
+}
+
+export async function GET(req) {
+  const guarded = guardRequest(req, { limit: 12, windowMs: 60_000, key: 'generate-image' });
+  if (guarded) return guarded;
+  const { searchParams } = new URL(req.url);
+  return generateImageResponse({
+    prompt: searchParams.get('prompt'),
+    width: searchParams.get('width'),
+    height: searchParams.get('height'),
+    referenceImage: searchParams.get('referenceImage'),
+    signal: req.signal,
+  });
 }
