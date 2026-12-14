@@ -27,26 +27,6 @@ function extractVideoPrompt(content = '') {
   return match?.[1]?.trim() || '';
 }
 
-function enhanceImagePrompt(prompt = '') {
-  const base = String(prompt).trim();
-  if (!base) return base;
-  // Keep realism cues short — Pollinations rejects pathologically long URLs
-  // and longer prompts also slow generation / increase failure rate.
-  const lower = base.toLowerCase();
-  const realismCues = [
-    'photorealistic',
-    'ultra-detailed',
-    'natural lighting',
-    '8k',
-  ];
-  const missing = realismCues.filter((cue) => !lower.includes(cue));
-  if (!missing.length) return base;
-  return `${base}, ${missing.join(', ')}`;
-}
-
-const MAX_TRANSIENT_RETRIES = 0; // server already retries upstream; avoid client-side request storms
-const MAX_FULL_RETRY_CYCLES = 1; // one extra full pass before hard failure
-const GENERATED_IMAGE_SIZE = '1280';
 const GENERATED_VIDEO_DURATION = '5';
 const GENERATED_VIDEO_RESOLUTION = '1080p';
 const MAX_GENERATED_PROMPT_CHARS = 4000;
@@ -55,20 +35,6 @@ function compactImagePrompt(prompt = '') {
   const compact = String(prompt || '').replace(/\s+/g, ' ').trim();
   if (compact.length <= MAX_GENERATED_PROMPT_CHARS) return compact;
   return compact.slice(0, MAX_GENERATED_PROMPT_CHARS).replace(/\s+\S*$/, '').trim();
-}
-
-function buildGeneratedImageUrl(prompt, cacheKey = '0-0', referenceImage = '') {
-  const enhanced = compactImagePrompt(enhanceImagePrompt(prompt));
-  const seed = Math.abs(hashString(enhanced)) % 1000000;
-  const params = new URLSearchParams({
-    prompt: enhanced,
-    width: GENERATED_IMAGE_SIZE,
-    height: GENERATED_IMAGE_SIZE,
-    seed: String(seed),
-    r: cacheKey,
-  });
-  if (referenceImage) params.set('referenceImage', referenceImage);
-  return `/api/generate-image?${params.toString()}`;
 }
 
 function buildStoredImageProxyUrl(url = '', cacheKey = '0') {
@@ -86,14 +52,6 @@ function buildGeneratedVideoUrl(prompt, cacheKey = '0') {
     r: cacheKey,
   });
   return `/api/generate-video?${params.toString()}`;
-}
-
-function hashString(value = '') {
-  let hash = 0;
-  for (let index = 0; index < value.length; index += 1) {
-    hash = ((hash << 5) - hash + value.charCodeAt(index)) | 0;
-  }
-  return hash;
 }
 
 function nodeToText(node) {
@@ -438,119 +396,42 @@ function SearchingPlaceholder() {
   );
 }
 
-function GeneratedImageCard({ prompt, image, generation }) {
-  const [retryNonce, setRetryNonce] = useState(0);
-  const [transientAttempt, setTransientAttempt] = useState(0);
-  const [fullRetryCycle, setFullRetryCycle] = useState(0);
-  const [status, setStatus] = useState('loading'); // 'loading' | 'ready' | 'error'
+function GeneratedImageCard({ prompt, image }) {
+  const persistedImageUrl = typeof image?.url === 'string' ? image.url.trim() : '';
+  const hasPersistedImage = Boolean(persistedImageUrl);
+  const [status, setStatus] = useState(hasPersistedImage ? 'loading' : 'error');
   const [open, setOpen] = useState(false);
+  const [useProxy, setUseProxy] = useState(false);
+  const [retry, setRetry] = useState(0);
   const imageMarkedNsfw = Boolean(
     image?.nsfw
     || String(image?.safety || '').toLowerCase() === 'unsafe'
     || NSFW_PROMPT_PATTERN.test(String(prompt || ''))
   );
   const [blurred, setBlurred] = useState(imageMarkedNsfw);
-  const transientTimerRef = useRef(null);
-  const persistedImageUrl = typeof image?.url === 'string' ? image.url.trim() : '';
-  const hasPersistedImage = Boolean(persistedImageUrl);
-  const [persistedLoadMode, setPersistedLoadMode] = useState('direct'); // 'direct' | 'proxy'
-  const [persistedRetryNonce, setPersistedRetryNonce] = useState(0);
-  const referenceImage = generation?.mode === 'edit'
-    ? String(generation?.referenceImage || image?.referenceImage || '').trim()
-    : '';
+  const divider = persistedImageUrl.includes('?') ? '&' : '?';
+  const imageUrl = useProxy ? buildStoredImageProxyUrl(persistedImageUrl, retry)
+    : retry ? persistedImageUrl + divider + 'r=' + retry : persistedImageUrl;
 
-  const generatedImageUrl = useMemo(
-    () => buildGeneratedImageUrl(prompt, `${retryNonce}-${transientAttempt}`, referenceImage),
-    [prompt, referenceImage, retryNonce, transientAttempt]
-  );
+  useEffect(() => { setBlurred(imageMarkedNsfw); }, [imageMarkedNsfw]);
 
-  const persistedImageSource = useMemo(() => {
-    if (!hasPersistedImage) return '';
-    if (persistedLoadMode === 'proxy') {
-      return buildStoredImageProxyUrl(persistedImageUrl, persistedRetryNonce);
-    }
-    const divider = persistedImageUrl.includes('?') ? '&' : '?';
-    return `${persistedImageUrl}${divider}r=${persistedRetryNonce}`;
-  }, [hasPersistedImage, persistedImageUrl, persistedLoadMode, persistedRetryNonce]);
-
-  const imageUrl = useMemo(
-    () => (hasPersistedImage ? persistedImageSource : ''),
-    [hasPersistedImage, persistedImageSource, generatedImageUrl]
-  );
-
-  useEffect(() => {
-    setPersistedLoadMode('direct');
-    setPersistedRetryNonce(0);
-  }, [hasPersistedImage, persistedImageUrl]);
-
-  // Reset to loading whenever we point at a new URL
-  useEffect(() => {
-    setStatus(imageUrl ? 'loading' : 'error');
-  }, [imageUrl]);
-
-  useEffect(() => {
-    setBlurred(imageMarkedNsfw);
-  }, [imageMarkedNsfw, imageUrl]);
-
-  // Clear any pending retry timer when the component unmounts.
-  useEffect(() => () => {
-    if (transientTimerRef.current) clearTimeout(transientTimerRef.current);
+  // Cached images can finish before React attaches its load listener.
+  const checkCachedImage = useCallback(node => {
+    if (node?.complete && node.naturalWidth > 0) setStatus('ready');
   }, []);
-
-  const handleImgError = useCallback(() => {
-    if (hasPersistedImage) {
-      // Never regenerate older images. If the direct blob URL fails, retry once
-      // through the image proxy to avoid CDN/CORS edge failures.
-      if (persistedLoadMode === 'direct') {
-        setPersistedLoadMode('proxy');
-        setStatus('loading');
-        return;
-      }
-      setStatus('error');
-      return;
-    }
-    if (transientTimerRef.current) clearTimeout(transientTimerRef.current);
-    // First, retry the same URL a couple times with backoff — Pollinations
-    // frequently 502s on cold-start and succeeds on the second hit.
-    if (transientAttempt < MAX_TRANSIENT_RETRIES) {
-      const delay = 1000 + (transientAttempt * 900);
-      transientTimerRef.current = setTimeout(() => {
-        setTransientAttempt((n) => n + 1);
-      }, delay);
-      return;
-    }
-    // Run one delayed full retry before failing the card.
-    if (fullRetryCycle < MAX_FULL_RETRY_CYCLES) {
-      const delay = 2000 + (fullRetryCycle * 2200);
-      transientTimerRef.current = setTimeout(() => {
-        setTransientAttempt(0);
-        setRetryNonce((n) => n + 1);
-        setFullRetryCycle((n) => n + 1);
-      }, delay);
-      return;
-    }
-
-    setStatus('error');
-  }, [fullRetryCycle, hasPersistedImage, persistedLoadMode, transientAttempt]);
-
-  const handleImgLoad = useCallback(() => {
-    if (transientTimerRef.current) clearTimeout(transientTimerRef.current);
-    setFullRetryCycle(0);
-    setStatus('ready');
-  }, []);
-
-  const handleRetry = useCallback(() => {
-    if (transientTimerRef.current) clearTimeout(transientTimerRef.current);
-    if (hasPersistedImage) {
-      setPersistedLoadMode('direct');
-      setPersistedRetryNonce((n) => n + 1);
+  const handleImgLoad = () => setStatus('ready');
+  const handleImgError = () => {
+    if (useProxy) setStatus('error');
+    else {
       setStatus('loading');
-      return;
+      setUseProxy(true);
     }
-    setTransientAttempt(0);
-    setFullRetryCycle(0);
-    setRetryNonce((n) => n + 1);
-  }, [hasPersistedImage]);
+  };
+  const handleRetry = () => {
+    setStatus('loading');
+    setUseProxy(false);
+    setRetry(value => value + 1);
+  };
 
   useEffect(() => {
     if (!open) return undefined;
@@ -585,6 +466,7 @@ function GeneratedImageCard({ prompt, image, generation }) {
         {status !== 'error' && (
           <img
             key={imageUrl}
+            ref={checkCachedImage}
             src={imageUrl}
             alt=""
             loading="lazy"
@@ -605,7 +487,7 @@ function GeneratedImageCard({ prompt, image, generation }) {
         {status === 'loading' && (
           <div className="generated-image-loader">
             <div className="generated-image-spinner" />
-            <span>Generating image…</span>
+            <span>Loading saved image…</span>
           </div>
         )}
 
@@ -1144,9 +1026,9 @@ function MessageBubble({ message, learningEnabled = false, precedingMessage, isL
                   <GeneratedImagePendingCard />
                 ) : (
                   <GeneratedImageCard
+                    key={message.generatedMedia?.images?.[0]?.url || 'missing-image'}
                     prompt={imagePrompt}
                     image={message.generatedMedia?.images?.[0]}
-                    generation={message.generatedMedia?.generation}
                   />
                 )
               ) : videoPrompt ? (
