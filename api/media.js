@@ -1,6 +1,7 @@
 import { put, del } from '@vercel/blob';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { guardRequest } from './_requestSecurity.js';
+import { gatewayImageToken } from './_gatewayImage.js';
 import { generateImageResponse } from './generate-image.js';
 
 const RETENTION_DAYS = 30;
@@ -48,7 +49,7 @@ export function verifyMediaPath(pathname, token) {
   return left.length === right.length && timingSafeEqual(left, right);
 }
 
-export async function handlePersistImage(body, { save = put, signal } = {}) {
+export async function handlePersistImage(body, { save = put, signal, gatewayToken } = {}) {
   const prompt = cleanPrompt(body?.prompt || '');
   const userId = safeId(body?.userId || '');
   const conversationId = safeId(body?.conversationId || '');
@@ -67,7 +68,7 @@ export async function handlePersistImage(body, { save = put, signal } = {}) {
   }
   const referenceImage = String(body?.referenceImage || '').trim();
   const response = await generateImageResponse({
-    prompt, width: body?.width || 1280, height: body?.height || 1280, referenceImage, signal,
+    prompt, width: body?.width || 1280, height: body?.height || 1280, referenceImage, signal, gatewayToken,
   });
   if (!response.ok) return response;
 
@@ -146,7 +147,7 @@ export async function POST(req) {
     const action = String(body?.action || '').trim();
 
     if (action === 'persist-image') {
-      return await handlePersistImage(body, { signal: req.signal });
+      return await handlePersistImage(body, { signal: req.signal, gatewayToken: gatewayImageToken(req) });
     }
     if (action === 'delete') {
       return await handleDelete(body);

@@ -9,16 +9,15 @@ import {
 const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aRxkAAAAASUVORK5CYII=';
 
 beforeEach((t) => {
-  const originalImageKey = process.env.POLLINATIONS_IMAGE_API_KEY;
-  const originalSharedKey = process.env.POLLINATIONS_API_KEY;
-  delete process.env.POLLINATIONS_IMAGE_API_KEY;
+  for (const key of ['POLLINATIONS_IMAGE_API_KEY', 'POLLINATIONS_API_KEY', 'AI_GATEWAY_API_KEY', 'VERCEL_OIDC_TOKEN']) {
+    const original = process.env[key];
+    delete process.env[key];
+    t.after(() => {
+      if (original === undefined) delete process.env[key];
+      else process.env[key] = original;
+    });
+  }
   process.env.POLLINATIONS_API_KEY = 'test-key';
-  t.after(() => {
-    if (originalImageKey === undefined) delete process.env.POLLINATIONS_IMAGE_API_KEY;
-    else process.env.POLLINATIONS_IMAGE_API_KEY = originalImageKey;
-    if (originalSharedKey === undefined) delete process.env.POLLINATIONS_API_KEY;
-    else process.env.POLLINATIONS_API_KEY = originalSharedKey;
-  });
 });
 
 test('uses Klein for fresh images and cannot accept a client-selected model', () => {
@@ -169,12 +168,13 @@ test('prefers the dedicated server image key without changing the shared key', a
 });
 
 test('rejects non-image bytes even when the provider labels them as PNG', async (t) => {
-  t.mock.method(globalThis, 'fetch', async () => Response.json({
+  const provider = t.mock.method(globalThis, 'fetch', async () => Response.json({
     data: [{ b64_json: Buffer.from('<html>Provider error</html>').toString('base64'), media_type: 'image/png' }],
   }));
-  const response = await generateImageResponse({ prompt: 'a flying elephant' });
+  const response = await generateImageResponse({ prompt: 'a flying elephant', gatewayToken: 'test-gateway-key' });
   assert.equal(response.status, 502);
   assert.equal((await response.json()).code, 'provider_request_failed');
+  assert.equal(provider.mock.callCount(), 1);
 });
 
 test('cancelling a generation stops provider retries', async (t) => {
@@ -187,4 +187,83 @@ test('cancelling a generation stops provider retries', async (t) => {
   assert.equal(response.status, 499);
   assert.equal((await response.json()).code, 'request_aborted');
   assert.equal(upstream.mock.callCount(), 1);
+});
+
+for (const status of [401, 402]) {
+  test(`recovers from Pollinations ${status} with one gateway generation`, async (t) => {
+    const upstream = t.mock.method(globalThis, 'fetch', async (url) => {
+      if (new URL(url).hostname === 'gen.pollinations.ai') return new Response(null, { status });
+      return Response.json({ data: [{ b64_json: PNG }] });
+    });
+    const response = await generateImageResponse({ prompt: 'a flying elephant', gatewayToken: 'test-gateway-key' });
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get('x-mira-image-provider'), 'vercel-ai-gateway');
+    assert.equal(response.headers.get('x-mira-image-mode'), 'generate');
+    assert.equal(response.headers.get('content-type'), 'image/png');
+    assert.deepEqual(Buffer.from(await response.arrayBuffer()), Buffer.from(PNG, 'base64'));
+    assert.equal(upstream.mock.callCount(), 2);
+    const target = new URL(upstream.mock.calls[1].arguments[0]);
+    assert.equal(target.hostname, 'ai-gateway.vercel.sh');
+    assert.equal(target.pathname, '/v1/images/generations');
+  });
+}
+
+test('edits the original reference through the gateway when Pollinations is unconfigured', async (t) => {
+  delete process.env.POLLINATIONS_API_KEY;
+  process.env.AI_GATEWAY_API_KEY = 'test-gateway-key';
+  const referenceImage = 'https://blob.example/previous.png';
+  const provider = t.mock.method(globalThis, 'fetch', async () => Response.json({ data: [{ b64_json: PNG }] }));
+  const response = await generateImageResponse({ prompt: 'add white clouds', referenceImage });
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('x-mira-image-mode'), 'edit');
+  assert.equal(response.headers.get('x-mira-image-provider'), 'vercel-ai-gateway');
+  assert.equal(provider.mock.callCount(), 1);
+  const [url, options] = provider.mock.calls[0].arguments;
+  assert.equal(new URL(url).pathname, '/v1/images/edits');
+  assert.deepEqual(JSON.parse(options.body).images, [{ image_url: referenceImage }]);
+});
+
+for (const [status, code, expectedCode] of [
+  [400, 'content_policy_violation', 'prompt_blocked'],
+  [403, 'FORBIDDEN', 'provider_request_failed'],
+  [429, 'RATE_LIMITED', 'provider_rate_limited'],
+  [503, 'UNAVAILABLE', 'provider_request_failed'],
+]) {
+  test(`a ${code} response stops after one provider request`, async (t) => {
+    const provider = t.mock.method(globalThis, 'fetch', async () => Response.json({ error: { code } }, { status }));
+    const response = await generateImageResponse({ prompt: 'a flying elephant', gatewayToken: 'test-gateway-key' });
+    assert.equal((await response.json()).code, expectedCode);
+    assert.equal(provider.mock.callCount(), 1);
+  });
+}
+
+test('a dropped connection never submits a second image generation', async (t) => {
+  const provider = t.mock.method(globalThis, 'fetch', async () => { throw new TypeError('connection reset'); });
+  const response = await generateImageResponse({ prompt: 'a flying elephant', gatewayToken: 'test-gateway-key' });
+  assert.equal((await response.json()).code, 'provider_request_failed');
+  assert.equal(provider.mock.callCount(), 1);
+});
+
+test('a gateway safety refusal ends generation and suppresses upstream details', async (t) => {
+  delete process.env.POLLINATIONS_API_KEY;
+  const provider = t.mock.method(globalThis, 'fetch', async () => Response.json({
+    error: { code: 'content_policy_violation', message: 'private upstream details' },
+  }, { status: 403 }));
+  const response = await generateImageResponse({ prompt: 'a flying elephant', gatewayToken: 'test-gateway-key' });
+  assert.equal(response.status, 400);
+  const payload = await response.json();
+  assert.equal(payload.code, 'prompt_blocked');
+  assert.doesNotMatch(payload.error, /private upstream/);
+  assert.equal(provider.mock.callCount(), 1);
+});
+
+test('invalid edit references are rejected before a gateway request', async (t) => {
+  delete process.env.POLLINATIONS_API_KEY;
+  const provider = t.mock.method(globalThis, 'fetch', assert.fail);
+  const response = await generateImageResponse({
+    prompt: 'add white clouds', referenceImage: 'http://localhost/previous.png', gatewayToken: 'test-gateway-key',
+  });
+  assert.equal(response.status, 400);
+  assert.equal((await response.json()).code, 'invalid_reference');
+  assert.equal(provider.mock.callCount(), 0);
 });
