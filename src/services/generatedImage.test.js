@@ -1,8 +1,38 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { persistGeneratedImageAsset } from './generatedImage.js';
+import { generateImageReply, persistGeneratedImageAsset } from './generatedImage.js';
+import { prepareImageGeneration } from './imagePrompt.js';
+import { pendingClarification } from './clarification.js';
 
 const request = { prompt: 'A flying elephant', userId: 'test-user', conversationId: 'chat', messageId: 'turn' };
+
+test('a missing image subject resumes in the same chat and submits only the completed request', async t => {
+  const ask = 'Create an image';
+  const answer = 'A coffee candle with a dark amber jar';
+  const asset = { url: 'https://example.org/candle.jpg' };
+  const calls = t.mock.method(globalThis, 'fetch', async (url, options) => {
+    assert.equal(url, '/api/media');
+    assert.ok(JSON.parse(options.body).prompt.includes(answer));
+    return Response.json({ image: asset });
+  });
+  const question = await generateImageReply(prepareImageGeneration({ userText: ask }), request);
+  const pending = pendingClarification([{ ...question, role: 'assistant' }]);
+  assert.equal(pending.goal, ask);
+  assert.equal(pending.imageSubject, true);
+  assert.equal(calls.mock.callCount(), 0);
+  const reply = await generateImageReply(prepareImageGeneration({ userText: answer, sceneContext: pending.goal }), request);
+  assert.equal(calls.mock.callCount(), 1);
+  assert.deepEqual(reply.generatedMedia.images, [asset]);
+  assert.equal(reply.generatedMedia.generation.caption, answer);
+});
+
+test('a failed image request returns the provider failure with no image marker or retry', async t => {
+  const calls = t.mock.method(globalThis, 'fetch', async () => Response.json({ code: 'provider_balance_required' }, { status: 503 }));
+  const reply = await generateImageReply(prepareImageGeneration({ userText: request.prompt }), request);
+  assert.match(reply.content, /needs credit/);
+  assert.equal(reply.generatedMedia, undefined);
+  assert.equal(calls.mock.callCount(), 1);
+});
 
 test('one image request returns the stored asset and forwards the original reference on edits', async t => {
   const referenceImage = 'https://example.org/elephant.png';

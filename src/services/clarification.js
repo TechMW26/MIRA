@@ -50,6 +50,7 @@ export function restoreClarification(data) {
     ...(exchanges.length ? { exchanges } : {}),
     ...(typeof data.progress === 'string' ? { progress: data.progress } : {}),
     ...(data.task === true ? { task: true } : {}),
+    ...(data.imageSubject === true ? { imageSubject: true } : {}),
     ...(data.checkpoint && typeof data.checkpoint === 'object' ? { checkpoint: data.checkpoint } : {}),
   };
 }

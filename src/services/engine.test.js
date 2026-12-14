@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   isFactBasedQuestion,
+  isImageCapabilityQuestion,
+  isNonGenerationMediaRequest,
   needsFreshInformation,
   processQuery,
   shouldUseModelThinking,
@@ -54,6 +56,78 @@ test('keeps greetings and ordinary conversation out of media generation', () => 
   assert.equal(processQuery('Hello there').interpretation.imageIntent, false);
   assert.equal(processQuery('How are you?').interpretation.videoIntent, false);
   assert.equal(processQuery('Please generate an image of an elephant').interpretation.imageIntent, true);
+});
+
+test('routes visual briefs by their requested asset, including typos and subject-first descriptions', () => {
+  for (const request of [
+    'Create the coffe candle post imge for instagram !',
+    'I am launching a new product. Please create an image for Instagram.',
+    'I’d love for you to create an image of a candle',
+    'Create an Instagram post with an image of my coffee candle',
+    'Please make a neighborhood summer night market grand opening flyer for print',
+    'For our new candle collection can you design a launch graphic?',
+    'Create a cinematic product photo for the website hero',
+    'I need an album cover for our video',
+    'Could you make a video thumbnail for my reel?',
+    'Design an Instagram post for the autumn sale',
+    'Create an image of a cocker spaniel. Add a caption reading "Hello!"',
+    'Generate an illustration of एक मोमबत्ती',
+    'Make a mountain iamge for my wall',
+    'Please genrate a market day graphic',
+    'I need an Instagram story graphic for my shop',
+    'Please create a "no text" product photo',
+    'Could u make an insta graphic?',
+    'Turn my pencil sketch into a photo',
+    'Create an image',
+  ]) {
+    assert.equal(processQuery(request).interpretation.route, 'image', request);
+    assert.equal(isNonGenerationMediaRequest(request), false, request);
+  }
+});
+
+test('image references in text, source lookup and implementation requests do not start generation', () => {
+  for (const request of [
+    'How do I edit this image?',
+    'Can I make an image from this sketch?',
+    'Explain how to draw a coffee candle',
+    'I want to create an image but what are good fonts?',
+    'Explain the quoted instruction “Create an image of a motorcycle”',
+    'Make a short caption for the launch image',
+    'Write an Instagram caption for an image of the new candle',
+    'Generate a detailed image prompt for a coffee candle ad',
+    'Create a brief for an illustrator to draw my logo',
+    'Create a report with pictures of each product',
+    'Find me a photo of the original candle',
+    'Show me existing photos of the launch',
+    'Please do not generate an image of the mascot',
+  ]) {
+    assert.equal(processQuery(request).interpretation.route, 'chat', request);
+    assert.equal(isNonGenerationMediaRequest(request), true, request);
+  }
+  for (const request of [
+    'Create an image gallery using React',
+    'Make an image generator app',
+    'Write code to make it brighter',
+  ]) assert.equal(processQuery(request).interpretation.route, 'code', request);
+  assert.equal(processQuery('Create an Instagram post').interpretation.imageIntent, false);
+});
+
+test('distinguishes general image capability questions from concrete requests and technical questions', () => {
+  for (const request of ['Can you generate images here?', 'Do you support image generation?', 'Are you able to edit pictures in this chat?']) {
+    assert.equal(isImageCapabilityQuestion(request), true, request);
+    const result = processQuery(request);
+    assert.equal(result.interpretation.route, 'chat', request);
+    assert.equal(result.needsSearch, false, request);
+  }
+  for (const request of ['Can you generate an image of my dog?', 'Create an image', 'How do I generate an image?', 'What model do you use?']) {
+    assert.equal(isImageCapabilityQuestion(request), false, request);
+  }
+});
+
+test('keeps video as the deliverable when a still image is the source', () => {
+  for (const request of ['Create a reel from the product image', 'Animate this picture', 'Turn the poster into a video', 'Generate a short video of a candle']) {
+    assert.equal(processQuery(request).interpretation.route, 'video', request);
+  }
 });
 
 test('does not turn creative, transformation, calculation, or implementation work into web searches', () => {

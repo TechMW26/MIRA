@@ -74,10 +74,14 @@ export function getPreviousGeneratedImageContext(history = []) {
   return null;
 }
 
-export function isPreviousImageEditRequest(text = '') {
+export function isPreviousImageEditRequest(text = '', history) {
   const value = String(text || '').replace(/\s+/g, ' ').trim();
   if (!value || value.length > 500) return false;
   const action = /\b(edit|modify|refine|retouch|adjust|tweak|change|replace|remove|add|swap|restyle|rework|fix|improve|redo|regenerate|make|turn)\b/i;
   const explicitReference = /\b(previous|last|same|this|that)\s+(?:generated\s+)?(?:image|photo|picture|render|result|output|one)\b|\b(?:edit|modify|refine|retouch|adjust|tweak|change|replace|remove|add|swap|restyle|rework|fix|improve|redo|regenerate|make|turn)\s+(?:it|this|that|the\s+(?:image|photo|picture|render))\b/i;
-  return action.test(value) && explicitReference.test(value);
+  if (!action.test(value) || !explicitReference.test(value)) return false;
+  if (!history || /\b(?:image|photo|picture|render)\b/i.test(value)) return true;
+  // Bare references like "make it warmer" belong to the most recent reply.
+  const last = getMostRecentAssistantMessage(history);
+  return Boolean(last?.generatedMedia?.images?.length || extractImagePrompt(last?.content));
 }

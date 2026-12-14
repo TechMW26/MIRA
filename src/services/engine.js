@@ -40,21 +40,6 @@ const COMPLEXITY_SIGNALS = {
     /[=+\-*/^]{2,}/,
     /\$.*\$/,
   ],
-  image: [
-    /\b(generate|create|draw|paint|design|make)\b.*\b(image|picture|photo|illustration|art|logo|icon|poster|wallpaper|banner)\b/i,
-    /\b(image|picture|photo|illustration)\b.*\b(of|with|showing|depicting)\b/i,
-    /\b(draw|paint|illustrate|sketch|render)\b\s+(?!.*\b(code|html|css|javascript|react|component|website|webpage)\b).{3,}/i,
-    /\b(create|generate|make|design)\b.*\b(visual|artwork|cinematic|scene|character|concept art|product visual|thumbnail|cover art|album cover|sticker|mascot)\b/i,
-    /\b(turn|transform|convert)\b.*\b(into|to)\b.*\b(image|picture|photo|illustration|artwork|poster|logo)\b/i,
-    /\b(edit|modify|retouch|enhance|upscale|change|replace|remove|add)\b.*\b(image|picture|photo|background|object|person|logo)\b/i,
-    /\b(image|picture|photo|illustration|artwork|poster|logo|wallpaper|banner|thumbnail)\s+of\b/i,
-  ],
-  video: [
-    /\b(generate|create|make|produce|render)\b.*\b(video|clip|movie|animation|cinematic|trailer|reel|short)\b/i,
-    /\b(video|clip|movie|animation|trailer|reel|short)\b.*\b(of|about|showing|depicting|with)\b/i,
-    /\b(animate|animation|motion)\b.*\b(scene|shot|sequence|visual|character)\b/i,
-    /\b(turn|convert|transform)\b.*\b(into|to)\b.*\b(video|animation|clip)\b/i,
-  ],
 };
 
 // ── Search / Internet detection ────────────────────────────────
@@ -143,7 +128,7 @@ const NON_FACTUAL_TASK_SIGNALS = [
 
 export function isFactBasedQuestion(text = '') {
   const value = String(text || '').trim();
-  if (!value || isAssistantIdentityQuestion(value)) return false;
+  if (!value || isAssistantIdentityQuestion(value) || isImageCapabilityQuestion(value)) return false;
   if (NON_FACTUAL_TASK_SIGNALS.some((rx) => rx.test(value))) return false;
   return FACTUAL_INTENT_SIGNALS.some((rx) => rx.test(value));
 }
@@ -232,7 +217,7 @@ function detectSearchNeed(text, hasImages = false) {
 
   // Questions about MIRA herself are conversation, not factual lookups. This
   // must run before broad cues such as "tell me something about" or "current".
-  if (!hasImages && isAssistantIdentityQuestion(value)) return false;
+  if (!hasImages && (isAssistantIdentityQuestion(value) || isImageCapabilityQuestion(value))) return false;
 
   // 1) Time-sensitive or explicit "look this up" cues — always search.
   if (SEARCH_SIGNALS.some((rx) => rx.test(value))) return true;
@@ -291,20 +276,8 @@ function detectSearchNeed(text, hasImages = false) {
   return specificity.score >= 2;
 }
 
-// Signals that the user wants code output, not actual image generation.
-// When these appear alongside image-sounding phrases (e.g. "create an image
-// section for a website using HTML"), the request is about CODE, not pictures.
-const IMAGE_NEGATIVE_SIGNALS = [
-  /\b(html|css|javascript|js|typescript|ts|jsx|tsx|php|ruby|swift|kotlin)\b/i,
-  /\b(code|coding|program|script|snippet|codebase|source\s*code)\b/i,
-  /\b(component|section|page|website|webpage|web\s*site|web\s*app|layout|template)\b/i,
-  /\b(gallery|slider|carousel|grid|container|wrapper|div|element|tag|dom)\b/i,
-  /\b(react|vue|angular|svelte|next\.?js|tailwind|bootstrap|sass|scss)\b/i,
-  /\b(hover|click|animation|transition|responsive|flex|flexbox|margin|padding)\b/i,
-  /\b(function|class|module|import|export|const|let|var|return)\b/i,
-];
-
 const CODE_INTENT_SIGNALS = [
+  /\b(?:create|make|design)\b[^.!?]*?\b(?:app|plugin|extension)\b/i,
   /\b(code|coding|source\s*code|implementation|implement|build|develop|program|script|component|page|website|webpage|web\s*app|landing\s*page|template)\b/i,
   /\b(html|css|javascript|js|typescript|ts|jsx|tsx|react|vue|angular|svelte|next\.?js|tailwind|bootstrap|node|python|java|php|ruby|swift|kotlin|sql)\b/i,
   /\b(production[-\s]*ready|end[-\s]*to[-\s]*end|full\s*(?:code|implementation)|complete\s*(?:code|app|website|page))\b/i,
@@ -315,37 +288,101 @@ function detectCodeIntent(text = '') {
   return CODE_INTENT_SIGNALS.some(rx => rx.test(text));
 }
 
+// Normalize only routing cues. The original brief (including quoted copy and
+// product names) is always passed through to the media service unchanged.
+function mediaRequestText(text) {
+  return String(text || '').trim().toLowerCase().replace(/’/g, "'")
+    .replace(/\b(?:imge|iamge|imgae|immage|imgage|imag|img)s?\b/g, 'image')
+    .replace(/\b(?:genrate|genarate)\b/g, 'generate')
+    .replace(/\bcreat\b/g, 'create')
+    .replace(/\s+/g, ' ')
+    .replace(/^(?:(?:hey|hi)[, ]+)?mira\b[,!:\s]*|^(?:hey|hi)[, ]+/i, '')
+    .replace(/[.!?\s]+$/, '');
+}
+
+export function isImageCapabilityQuestion(text = '') {
+  const value = mediaRequestText(text);
+  return /^(?:can you|are you able to|do you) (?:generate|create|make|draw|edit) (?:an? )?(?:images?|pictures?|photos?|illustrations?)(?: here| in this chat)?$/.test(value)
+    || /^(?:do you|does mira|does this chat) support (?:image|picture|photo) (?:generation|creation|editing)(?: here| in this chat)?$/.test(value);
+}
+
+const IMAGE_ASSET = /\b(?:images?|pictures?|photos?|photographs?|illustrations?|art(?:work)?|logos?|icons?|posters?|wallpapers?|banners?|visuals?|graphics?|infographics?|flyers?|fliers?|portraits?|thumbnails?|stickers?|mascots?|album covers?|product shots?|packshots?|sketch(?:es)?|drawings?|paintings?)\b/g;
+const VIDEO_ASSET = /\b(?:videos?|clips?|movies?|animations?|trailers?|reels?)\b|\bshorts?\b(?=\s*(?:[,.!?;:]|$))/g;
+const TEXT_OUTPUT = /\b(?:prompts?|captions?|copy|hashtags?|taglines?|slogans?|descriptions?|instructions?|ideas?|guides?|scripts?|briefs?|articles?|reports?|documents?|pdfs?|slides?|presentations?|essays?|stories|story|poems?|texts?)\b/g;
+const SOFTWARE_OUTPUT = /\b(?:code|components?|websites?|webpages?|pages?|apps?|generators?|editors?|galleries|gallery|sliders?|grids?|sections?|carousels?|functions?|apis?|snippets?|html|css|jsx|tsx)\b/;
+const IMPLEMENTATION_LANGUAGE = /\b(?:in|using|with) (?:plain |vanilla )?(?:html|css|javascript|typescript|python|react|vue|angular|svelte|tailwind)\b/;
+const CREATE_ACTION = /^(generate|create|make|design|produce|draw|paint|illustrate|sketch|render|animate|turn|transform|convert|edit|modify|retouch|enhance|upscale|change|replace|remove|add)\b\s*/;
+
+function mediaRequestParts(text) {
+  const value = mediaRequestText(text);
+  const request = value
+    // A personal background sentence may precede the actual instruction.
+    // Quoted examples and questions stay under their original governing verb.
+    .replace(/^(?:i am|i'm|i have|i've|we are|we're|we have|we've|my|our)\b[^.!?"“”‘’]*[.!?]\s+/, '')
+    .replace(/"[^"]*"|“[^”]*”/g, ' ')
+    .replace(/^(?:for|based on|using|with)\b[^.!?]*?(?:[,;:]\s*|\s+(?=(?:please|can you|could you|would you)\b))/, '')
+    .replace(/^(?:(?:please|kindly)\s+)?(?:(?:can|could|would|will) (?:you|u)\s+)?(?:please\s+|kindly\s+)?/, '')
+    .replace(/^(?:help me|i (?:need|want|would like) you to|i(?:'d| would) (?:like|love) (?:for )?you to) /, '');
+  const action = request.match(CREATE_ACTION)?.[1] || '';
+  const requestedObject = /^(?:i (?:need|want|would like)|i'd like) (?!to\b)/;
+  let subject = request.replace(CREATE_ACTION, '').replace(requestedObject, '').replace(/^(?:for )?me\s+/, '');
+  if (['turn', 'convert', 'transform'].includes(action)) {
+    subject = subject.match(/\b(?:into|to)\s+(.+)/)?.[1] || '';
+  }
+  // In "a video thumbnail for an Instagram reel", the deliverable is the
+  // thumbnail. Source material, destination and styling follow the object.
+  const output = subject.split(/[.!?;](?:\s|$)|:\s|,\s*(?:add|include|keep|use|no|without)\b|\s+(?:of|for|from|with|using|to|about|featuring|showing|depicting|based on)\s+/, 1)[0];
+  return { request, action, subject, output, wantsObject: requestedObject.test(request) };
+}
+
+function isOtherMediaTask({ request, subject, output }) {
+  if (/^(?:how|why|what|which|when|where|who|can|could|should|do|does|did|are|is|explain|describe|analy[sz]e|teach|tell|write|draft|compose|brainstorm|suggest|translate|summari[sz]e|find|fetch|get|give|share|search|browse|look up|show|don't|never)\b/.test(request)) return true;
+  if (/\bbut (?:what|which|how|where|why|should|can|could)\b/.test(request)) return true;
+  if (/\bhow (?:to|can|do|should|would)\b/.test(output) || IMPLEMENTATION_LANGUAGE.test(subject)) return true;
+  // In a compound like "story graphic" the requested output is a graphic.
+  // In "image prompt" the prompt is the requested output.
+  const asksForText = [...output.matchAll(TEXT_OUTPUT)].some(match =>
+    output.slice(match.index + match[0].length).trimStart().search(IMAGE_ASSET) !== 0);
+  return asksForText || SOFTWARE_OUTPUT.test(output);
+}
+
+// Also used before allowing a prior image to turn a contextual follow-up
+// into an edit. A caption or how-to question remains a text request there.
+export function isNonGenerationMediaRequest(text = '') {
+  return isImageCapabilityQuestion(text) || isOtherMediaTask(mediaRequestParts(text));
+}
+
+function requestedMediaIntent(text) {
+  const parts = mediaRequestParts(text);
+  const { action, request, subject, output, wantsObject } = parts;
+  if (!subject || isImageCapabilityQuestion(text) || isOtherMediaTask(parts)) return '';
+
+  const image = [...output.matchAll(IMAGE_ASSET)].at(-1);
+  const video = [...output.matchAll(VIDEO_ASSET)].at(-1);
+  // Keep shorthand such as "an illustration of a fox", but don't treat an
+  // incidental photo mentioned in a conversation as permission to generate.
+  if (!action && !wantsObject && !/^(?:(?:an?|the) )?(?:image|picture|photo|illustration|artwork|poster|logo|wallpaper|banner|thumbnail|video|clip|movie|animation|reel|trailer) (?:of|with|showing|depicting|about)\b/.test(request)) return '';
+  if (action === 'animate') return 'video';
+  if (image || video) return video && (!image || video.index > image.index) ? 'video' : 'image';
+  if (action && /\bcinematic\b/.test(output)) return 'video';
+  if (/^(?:draw|paint|sketch|illustrate|render)$/.test(action) && !detectCodeIntent(subject)) return 'image';
+  if (action && /\bposts?\s*$/.test(output)) {
+    const includedVisual = /\b(?:with|featuring|including) (?:an? |the |my |our )?(?:image|illustration|graphic|photo|picture)\b/.test(subject);
+    if (includedVisual || action === 'design' && /\b(?:instagram|social media|social) posts?\b/.test(output)) return 'image';
+  }
+  if (/^(?:generate|create|make|design)$/.test(action) && /\b(?:scene|character|concept art)\b/.test(output)) return 'image';
+  if (/^(?:edit|modify|retouch|enhance|upscale|change|replace|remove|add)$/.test(action)
+    && /\b(?:image|picture|photo|background|logo)\b/.test(subject) && !detectCodeIntent(subject)) return 'image';
+  return '';
+}
+
 function classifyQuery(text) {
+  const mediaIntent = requestedMediaIntent(text);
+  if (mediaIntent) return { intent: mediaIntent, complexity: 'low' };
+
   if (detectCodeIntent(text)) {
     const complexity = /\b(production[-\s]*ready|end[-\s]*to[-\s]*end|complete|full|app|website|architecture)\b/i.test(text) ? 'high' : 'medium';
     return { intent: 'code', complexity };
-  }
-
-  let isVideoMatch = false;
-  for (const rx of COMPLEXITY_SIGNALS.video) {
-    if (rx.test(text)) { isVideoMatch = true; break; }
-  }
-  if (isVideoMatch) {
-    const hasCodeContext = IMAGE_NEGATIVE_SIGNALS.some(rx => rx.test(text));
-    if (!hasCodeContext) {
-      return { intent: 'video', complexity: 'low' };
-    }
-  }
-
-  // Check image patterns first
-  let isImageMatch = false;
-  for (const rx of COMPLEXITY_SIGNALS.image) {
-    if (rx.test(text)) { isImageMatch = true; break; }
-  }
-
-  // If image patterns matched, verify it's truly an image-generation request
-  // and not a code request that mentions images (e.g. "image gallery in HTML")
-  if (isImageMatch) {
-    const hasCodeContext = IMAGE_NEGATIVE_SIGNALS.some(rx => rx.test(text));
-    if (!hasCodeContext) {
-      return { intent: 'image', complexity: 'low' };
-    }
-    // Code context detected — fall through to normal classification
   }
 
   let dominated = 'general';
@@ -353,7 +390,6 @@ function classifyQuery(text) {
   let complexityScore = 0;
 
   for (const [category, patterns] of Object.entries(COMPLEXITY_SIGNALS)) {
-    if (category === 'image') continue;
     let hits = 0;
     for (const rx of patterns) {
       if (rx.test(text)) hits++;
@@ -379,13 +415,12 @@ export function isImageGenerationRequest(text = '') {
 
 export function interpretUserPrompt(text = '', hasImages = false) {
   const classification = classifyQuery(text);
-  const codeIntent = detectCodeIntent(text);
-  const imageIntent = classification.intent === 'image' && !codeIntent;
-  const videoIntent = classification.intent === 'video' && !codeIntent;
-  const resolvedIntent = codeIntent ? 'code' : classification.intent;
+  const codeIntent = classification.intent === 'code' && detectCodeIntent(text);
+  const imageIntent = classification.intent === 'image';
+  const videoIntent = classification.intent === 'video';
   return {
-    intent: resolvedIntent,
-    classification: codeIntent ? { ...classification, intent: 'code' } : classification,
+    intent: classification.intent,
+    classification,
     codeIntent,
     imageIntent,
     videoIntent,

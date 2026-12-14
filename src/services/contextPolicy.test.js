@@ -48,6 +48,11 @@ test('routes only explicit previous-image edits through image context', () => {
   assert.equal(isPreviousImageEditRequest('Change the previous image background to blue'), true);
   assert.equal(isPreviousImageEditRequest('Refine this generated image and keep the face'), true);
   assert.equal(isPreviousImageEditRequest('Make it brighter'), true);
+  const priorImage = { role: 'assistant', content: '[IMAGE_GEN: a candle]' };
+  const subsequentCaption = { role: 'assistant', content: 'Bring the coffeehouse home.' };
+  assert.equal(isPreviousImageEditRequest('Make it warmer', [priorImage]), true);
+  assert.equal(isPreviousImageEditRequest('Make it warmer', [priorImage, subsequentCaption]), false);
+  assert.equal(isPreviousImageEditRequest('Make the previous image warmer', [priorImage, subsequentCaption]), true);
 
   assert.deepEqual(getPreviousGeneratedImageContext([
     {

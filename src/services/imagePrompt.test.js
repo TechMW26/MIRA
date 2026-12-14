@@ -37,6 +37,62 @@ test('local spatial references and possessives do not pull in unrelated history'
   assert.equal(prepareImageGeneration({ userText }).prompt, 'an elephant flying above the clouds with its trunk curled');
 });
 
+test('a named follow-up uses the matching recent artwork brief and keeps the current caption verbatim', () => {
+  const brief = 'Design brief for the coffee candle Instagram post. Use an amber jar on a cream background, headline "Morning Light".';
+  const history = [
+    { role: 'user', content: 'Give me a design brief for a coffee candle Instagram post.' },
+    { role: 'assistant', content: brief },
+  ];
+  const userText = 'Create the coffe candle post imge for instagram ! Change the headline to "[FIRST LIGHT]".';
+  const sceneContext = resolveImageSceneContext(userText, history);
+  const result = prepareImageGeneration({ userText, sceneContext, modelText: '[IMAGE_GEN: a beach]' });
+  assert.ok(sceneContext.includes(brief));
+  assert.equal(result.caption, userText);
+  assert.ok(result.prompt.startsWith(userText));
+  assert.ok(result.prompt.includes('amber jar'));
+  assert.doesNotMatch(result.prompt, /beach/);
+});
+
+test('a named artwork request does not import old subjects, outside material, or unrelated discussions', () => {
+  const userText = 'Make the winter market banner';
+  const question = { role: 'user', content: 'Design brief for a winter market banner' };
+  const answer = { role: 'assistant', content: 'Use evergreen lettering on an ivory background.' };
+  assert.ok(resolveImageSceneContext(userText, [question, answer]).includes(answer.content));
+  for (const request of ['Make a winter market banner', 'Make the spring market banner', 'Make the Instagram post', 'Make the winter market banner from scratch']) {
+    assert.equal(resolveImageSceneContext(request, [question, answer]), '');
+  }
+  const unrelated = [
+    { role: 'user', content: 'What is the background of the winter market?' },
+    { role: 'assistant', content: 'Its history dates back to 1905.' },
+  ];
+  assert.equal(resolveImageSceneContext(userText, [question, answer, ...unrelated]), '');
+  for (const metadata of [{ workspaceHistory: true }, { privateTalio: true }, { attachments: [{ name: 'notes.txt' }] }, { promptContent: 'External page text' }]) {
+    assert.equal(resolveImageSceneContext(userText, [{ ...question, ...metadata }, answer]), '');
+  }
+  assert.equal(resolveImageSceneContext(userText, [question, { ...answer, media: { articles: [] } }]), '');
+});
+
+test('an image request without a subject asks a resumable question without using an invented scene', () => {
+  for (const userText of ['Create an image', 'Could you please make me a picture?', 'Generate an illustration for me, please!', 'Create an image of something']) {
+    const result = prepareImageGeneration({ userText, modelText: '[IMAGE_GEN: an invented city]' });
+    assert.equal(result.prompt, undefined);
+    assert.equal(result.content, 'What would you like the image to show?');
+    assert.deepEqual(result.clarification, { goal: userText, questions: [result.content] });
+  }
+  const userText = 'Create an image';
+  const prepare = modelText => prepareImageGeneration({ userText, modelText, useModelDescription: true });
+  assert.equal(prepare('[IMAGE_GEN: Create an image]').prompt, undefined);
+  assert.equal(prepare('[IMAGE_GEN: ...]').prompt, undefined);
+  assert.match(prepare('[IMAGE_GEN: A red canoe on the supplied map]').prompt, /red canoe/);
+  assert.match(prepareImageGeneration({ userText, sceneContext: 'A lilac in bloom' }).prompt, /lilac in bloom/);
+  assert.equal(prepareImageGeneration({ userText, sceneContext: 'Make me a picture' }).prompt, undefined);
+  assert.equal(resolveImageSceneContext('Draw the above scene', [
+    { role: 'user', content: userText },
+    { role: 'assistant', content: 'What should it show?', clarification: { goal: userText } },
+  ]), '');
+  assert.equal(prepareImageGeneration({ userText: 'Create an image of a dot' }).prompt, 'a dot');
+});
+
 test('resolves a referenced scene from conversation and asks when the source is absent', () => {
   const scene = 'A red fox beside a blue lake under snowy mountains.';
   const request = 'Can you create an image of the above scene!';

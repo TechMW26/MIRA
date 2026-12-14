@@ -16,7 +16,7 @@ import {
   buildVisionAnalysisPrompt,
   extractVisionSearchAnchor,
 } from '../services/imageAnalysis.js';
-import { needsFreshInformation, processQuery, shouldUseModelThinking } from '../services/engine';
+import { isImageCapabilityQuestion, isNonGenerationMediaRequest, needsFreshInformation, processQuery, shouldUseModelThinking } from '../services/engine';
 import { assessAndRefinePrompt, shouldRunEnhancer } from '../services/promptEnhancer';
 import {
   createConversation,
@@ -111,7 +111,7 @@ import {
   resolveImageSceneContext,
   prepareImageGeneration,
 } from '../services/imagePrompt.js';
-import { persistGeneratedImageAsset } from '../services/generatedImage.js';
+import { generateImageReply } from '../services/generatedImage.js';
 import {
   buildAssistantIdentityResponse,
   buildGreetingResponse,
@@ -1554,7 +1554,11 @@ export default function useChat() {
         }
         if (!isCurrentRun()) return;
 
-        const pendingQuestion = resolveClarificationReply(historySource, content);
+        let pendingQuestion = resolveClarificationReply(historySource, content);
+        if (pendingQuestion?.imageSubject && isNonGenerationMediaRequest(content)
+          && /^(?:how|why|what|which|can|could|write|explain|find|search|draft|describe|please\s+(?:write|explain|find))\b/i.test(content.trim())) {
+          pendingQuestion = null;
+        }
         const exchanges = clarificationExchanges(pendingQuestion, content);
         const routingGoal = pendingQuestion?.goal || content;
         const resumeTask = pendingQuestion?.task === true;
@@ -1578,7 +1582,8 @@ export default function useChat() {
         const assistantIdentityQuestion = !pendingQuestion && !hasImages
           && attachments.length === 0
           && isAssistantIdentityQuestion(content);
-        const directConversation = simpleGreeting || assistantIdentityQuestion;
+        const imageCapabilityQuestion = !pendingQuestion && !attachments.length && isImageCapabilityQuestion(content);
+        const directConversation = simpleGreeting || assistantIdentityQuestion || imageCapabilityQuestion;
         const requestedDocumentFormat = (wantsImageGeneration || wantsVideoGeneration)
           ? null
           : detectDocumentRequest(routingGoal, textAttachments.length > 0);
@@ -1590,7 +1595,7 @@ export default function useChat() {
         let documentVisualImages = [];
         const previousImageContext = getPreviousGeneratedImageContext(historySource);
         const previousImagePrompt = previousImageContext?.prompt || '';
-        const imageSceneContext = hasImages ? '' : resolveImageSceneContext(content, historySource);
+        const imageSceneContext = wantsImageGeneration && !hasImages ? resolveImageSceneContext(content, historySource) : '';
         const previousImageReference = String(previousImageContext?.referenceImage || '').trim();
         const previousVideoPrompt = getLatestGeneratedVideoPrompt(historySource);
         const wantsImageRefinementFollowup = (
@@ -1598,7 +1603,8 @@ export default function useChat() {
           && !wantsVideoGeneration
           && Boolean(previousImagePrompt)
           && Boolean(previousImageReference)
-          && isPreviousImageEditRequest(content)
+          && !isNonGenerationMediaRequest(content)
+          && isPreviousImageEditRequest(content, historySource)
         );
         const wantsVideoRefinementFollowup = (
           !wantsVideoGeneration
@@ -1776,7 +1782,7 @@ export default function useChat() {
           ? 'CURRENT TURN MODE: The user explicitly requested image generation or refinement. Image generation is allowed for this turn.'
           : wantsVideoGeneration
             ? 'CURRENT TURN MODE: The user explicitly requested video generation or refinement. Video generation is allowed for this turn.'
-            : 'CURRENT TURN MODE: Respond in text. Do not generate or refine images or videos, do not call media-generation tools, and do not carry a prior media task into this turn.';
+            : 'CURRENT TURN MODE: Answer this request in text. MIRA can create images and edit images previously generated in chat when requested. Do not call a media-generation tool for this turn or carry over a prior media task.';
         // Mira's stable identity and behavior contract live in the system
         // prompt. Only small request-specific context crosses the network.
         const runtimeContextBlock = [
@@ -1928,6 +1934,13 @@ export default function useChat() {
           return;
         }
 
+        if (imageCapabilityQuestion) {
+          completedAnswer = 'Yes. I can create an image here from your description and edit it afterward. What would you like it to show?';
+          finishReply({ content: completedAnswer });
+          await persistWorkspaceTurn(completedAnswer);
+          return { answer: completedAnswer };
+        }
+
         // ── Prompt enhancer / clarification gate ──
         // Before dispatching the main request, ask the same model to
         // either (a) rewrite the user's basic prompt into a richer end-to-end
@@ -1978,6 +1991,48 @@ export default function useChat() {
           } catch (enhancerErr) {
             console.warn('Prompt enhancer failed:', enhancerErr?.message);
           }
+        }
+
+        const referenceImage = wantsImageRefinementFollowup ? previousImageReference : '';
+        const imageScene = pendingQuestion?.imageSubject ? pendingQuestion.goal
+          : wantsImageRefinementFollowup ? previousImagePrompt : imageSceneContext;
+        const deliverImage = (modelText, useModelDescription) => generateImageReply(
+          prepareImageGeneration({ modelText, userText: content, sceneContext: imageScene, referenceImage, useModelDescription }),
+          { userId: user.uid, conversationId: convId, messageId: assistantMsgId, referenceImage, signal: researchController.signal },
+        );
+        const recordTurn = async (titleSource, notificationBody) => {
+          if (isNewChat && !isWorkplaceChat(convId)) {
+            generateSmartTitle(content, titleSource).then((title) => {
+              persistConversationUpdate(convId, { title });
+            });
+          }
+          refreshConversationTitle(convId, [
+            ...historySource,
+            { role: 'user', content },
+            { role: 'assistant', content: titleSource },
+          ]).catch(() => {});
+          await persistProjectTurn(titleSource);
+          await persistWorkspaceTurn(titleSource);
+          sendDesktopNotification({
+            title: 'MIRA',
+            body: isWorkplaceChat(convId) ? 'Your private Talio reply is ready in MIRA.' : notificationBody,
+          }).catch(() => {});
+        };
+
+        // A complete visual brief can go straight to the image provider. Keep
+        // the model-assisted path for turns that require interpreting a source.
+        const imageNeedsInterpretation = Boolean(attachments.length || options.webPage || options.promptContent
+          || enhancedContent || (pendingQuestion && !pendingQuestion.imageSubject) || explicitlyRequestsExternalSearch || websiteInspectionRequest);
+        if (wantsImageGeneration && !wantsVideoGeneration && !desktopWorkspaceRequest.active && !imageNeedsInterpretation) {
+          if (!isCurrentRun()) return;
+          const reply = await deliverImage('', false);
+          if (!isCurrentRun() || researchController.signal.aborted) return;
+          completedAnswer = reply.content;
+          finishReply({ ...reply, isStreaming: false });
+          const summary = reply.generatedMedia?.generation?.caption || reply.content;
+          if (options.voice) options.onResponseChunk?.(reply.generatedMedia ? 'Your image is ready.' : summary, { final: true });
+          await recordTurn(summary, summary);
+          return { answer: completedAnswer };
         }
 
         // Media (videos + images) fetched alongside the web search.
@@ -3339,39 +3394,12 @@ export default function useChat() {
             setTaskWorkflow(current => current?.runId === runId ? { ...current, phase: 'awaiting-input', status: 'awaiting-input', clarification: clarificationForMessage } : current);
           }
           if (wantsImageGeneration && !requestFailed) {
-            const imageRequest = prepareImageGeneration({
-              modelText: fullText,
-              userText: content,
-              sceneContext: wantsImageRefinementFollowup ? previousImagePrompt : imageSceneContext,
-              referenceImage: wantsImageRefinementFollowup ? previousImageReference : '',
-              useModelDescription: Boolean(attachments.length || enhancedContent || options.promptContent || options.webPage || pendingQuestion),
-            });
-            fullText = imageRequest.content;
-            if (imageRequest.prompt && isCurrentRun()) {
-              const generation = {
-                caption: imageRequest.caption,
-                mode: wantsImageRefinementFollowup ? 'edit' : 'generate',
-                ...(wantsImageRefinementFollowup ? { referenceImage: previousImageReference } : {}),
-              };
-              generatedMediaForMessage = { generation };
-              try {
-                const persistedImage = await persistGeneratedImageAsset({
-                  prompt: imageRequest.prompt,
-                  userId: user.uid,
-                  conversationId: convId,
-                  messageId: assistantMsgId,
-                  signal: researchController.signal,
-                  referenceImage: wantsImageRefinementFollowup ? previousImageReference : '',
-                });
-                if (!isCurrentRun()) return;
-                generatedMediaForMessage = { images: [persistedImage], generation };
-              } catch (persistErr) {
-                if (researchController.signal.aborted || !isCurrentRun()) return;
-                // Store plain text on failure so reopening the chat never launches a new generation.
-                fullText = persistErr.message;
-                generatedMediaForMessage = null;
-              }
-            }
+            if (!isCurrentRun()) return;
+            const reply = await deliverImage(fullText, imageNeedsInterpretation);
+            if (!isCurrentRun() || researchController.signal.aborted) return;
+            fullText = reply.content;
+            generatedMediaForMessage = reply.generatedMedia;
+            clarificationForMessage = reply.clarification;
           } else if (wantsVideoGeneration && !requestFailed) {
             fullText = normalizeVideoGenerationOutput(fullText, content, wantsVideoRefinementFollowup ? previousVideoPrompt : '');
           }
@@ -3779,23 +3807,7 @@ export default function useChat() {
               finishReply(assistantUpdate);
             }
 
-            if (isNewChat && !isWorkplaceChat(convId)) {
-              generateSmartTitle(content, titleSource).then((title) => {
-                persistConversationUpdate(convId, { title });
-              });
-            }
-            const titleTranscript = [
-              ...historySource,
-              { role: 'user', content },
-              { role: 'assistant', content: titleSource },
-            ];
-            refreshConversationTitle(convId, titleTranscript).catch(() => {});
-            await persistProjectTurn(titleSource);
-            await persistWorkspaceTurn(titleSource);
-            sendDesktopNotification({
-              title: 'MIRA',
-              body: isWorkplaceChat(convId) ? 'Your private Talio reply is ready in MIRA.' : fullText,
-            }).catch(() => {});
+            await recordTurn(titleSource, fullText);
           }
         }
       } catch (err) {

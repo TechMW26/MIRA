@@ -50,3 +50,24 @@ export async function persistGeneratedImageAsset({ prompt, userId, conversationI
   if (!data?.image?.url) throw new Error('MIRA didn’t receive a saved image to display. Please try again.');
   return data.image;
 }
+
+export async function generateImageReply(request, target) {
+  target.signal?.throwIfAborted();
+  if (!request.prompt) {
+    return request.clarification
+      ? { content: request.content, clarification: { ...request.clarification, imageSubject: true } }
+      : { content: request.content };
+  }
+  try {
+    const image = await persistGeneratedImageAsset({ ...target, prompt: request.prompt });
+    const { referenceImage } = target;
+    const generation = {
+      caption: request.caption, mode: referenceImage ? 'edit' : 'generate',
+      ...(referenceImage ? { referenceImage } : {}),
+    };
+    return { content: request.content, generatedMedia: { images: [image], generation } };
+  } catch (error) {
+    if (target.signal?.aborted || error.name === 'AbortError') throw error;
+    return { content: error.message };
+  }
+}
