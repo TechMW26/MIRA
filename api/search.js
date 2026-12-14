@@ -8,7 +8,7 @@ import {
   rankFreshResults,
 } from './_searchFreshness.js';
 import {
-  conceptReferenceRelevant, conflictsWithDefinitionTitle, expandCompoundWords, fuseSearchProviders, hasMatchingPublisher,
+  conceptReferenceRelevant, conflictsWithDefinitionTitle, expandCompoundWords, fuseSearchProviders, hasMatchingPublisher, isExplanatoryReference,
   normalizeDefinitionIntent, selectConceptEvidence, usesTopicalDefinition,
 } from '../src/services/searchRelevance.js';
 import { searchJina } from './_jinaSearch.js';
@@ -656,6 +656,7 @@ export async function POST(req) {
     // before taking the gallery limit so relevant media have room to appear.
     const evidenceUrls = new Set(mediaPages.map(page => page.url));
     const onTopic = item => !conflictsWithDefinitionTitle(item.title, definition, intent)
+      && (!item.platform || isExplanatoryReference(item, definition, intent))
       && (evidenceUrls.has(item.source) || conceptReferenceRelevant(item, definition, intent));
     const topicalMedia = items => distinctMedia(topical ? items.filter(onTopic) : items);
     const media = { videos: topicalMedia(mergedVideos), images: topicalMedia(mergedImages), articles: distinctMedia(articleMedia) };
@@ -667,7 +668,11 @@ export async function POST(req) {
       ]);
       media.images = topicalMedia([...media.images, ...(images || [])]);
       media.videos = distinctMedia([...media.videos, ...(clips || []).filter(onTopic)
-        .map(item => publisherVideo(item.url, item.title, item.url)).filter(item => item && !BLOCKED_VIDEO_IDS.has(item.videoId))]);
+        .flatMap(item => {
+          const video = publisherVideo(item.url, item.title, item.url);
+          return video && !BLOCKED_VIDEO_IDS.has(video.videoId) && isExplanatoryReference(video, definition, intent)
+            ? [{ ...video, snippet: item.snippet || '' }] : [];
+        })]);
     }
     if (shouldFetchMedia && !topical && pages.length && Object.values(media).some(items => items.length < MEDIA_TARGET)) {
       const subject = definition || anchorScope.phrase || searchQuery;

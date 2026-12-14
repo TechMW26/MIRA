@@ -208,6 +208,31 @@ function isReferenceHost(host) {
   return /\.(?:edu(?:\.[a-z]{2})?|gov(?:\.[a-z]{2})?|ac\.[a-z]{2})$|(?:^|\.)(?:wikipedia\.org|britannica\.com)$/i.test(host);
 }
 
+// A video or article used to explain a concept should identify its teaching
+// purpose or its field in the headline. The title of a film or podcast can
+// match every word of the subject and use one related word in an ordinary sense.
+export function isExplanatoryReference(item, subject, intent) {
+  if (intent?.kind !== 'concept' || !item.title) return true;
+  const title = String(item.title);
+  const url = URL.canParse(item.url) ? new URL(item.url) : null;
+  if (url && isReferenceHost(url.hostname)) return true;
+  // Permit the existing topical matching to judge material in other scripts.
+  // English teaching phrases and English word counts aren't meaningful there.
+  if ([...title + subject].some(char => /\p{L}/u.test(char) && !/\p{Script=Latin}/u.test(char))) return true;
+  if (/\b(?:what (?:is|are|does)|what['’]s|explained|explains|introduction to|overview|definition|basics|beginners|meaning|how .{1,45} works?|(?:science|mathematics|mechanics|history) (?:of|behind)|how does|qu[eé] es|qu['’]est-ce|c['’]est quoi|was ist|o que [eé]|apa itu|exploraci[oó]n de|explicaci[oó]n|erkl[aä]rt)\b/i.test(title)) return true;
+  const titleWords = new Set(topicalWords(title));
+  const topic = new Set(topicalWords(subject));
+  const field = new Set(topicalWords(intent.qualifier).filter(word => !topic.has(word)));
+  const simpleHeading = titleWords.size && [...titleWords].every(word => topic.has(word));
+  if (simpleHeading || (titleWords.size <= 6 && /\b(?:exist|real)\s*\?\s*$/i.test(title))) return true;
+  const titleField = [...field].filter(word => titleWords.has(word));
+  if (titleField.length >= 2) return true;
+  // A short heading combining the subject and one field word is also a
+  // direct explanation (e.g. "Rainbows in optics"). A narrative title with
+  // an incidental use of that same word doesn't qualify on this basis.
+  return titleField.length > 0 && [...topic].every(word => titleWords.has(word)) && titleWords.size <= topic.size + 2;
+}
+
 export function conflictsWithDefinitionTitle(title, subject, intent) {
   // Even on a planner outage, an unrelated film or art award cannot
   // substantiate a bare definition merely because the titles coincide.
@@ -260,6 +285,8 @@ function conceptScore(item, subject, intent) {
 }
 
 export function conceptReferenceRelevant(item, subject, intent) {
+  if ((item.platform || /(?:youtube\.com\/watch|youtu\.be\/)/i.test(item.url || ''))
+      && !isExplanatoryReference(item, subject, intent)) return false;
   return conceptScore(item, subject, intent) > 0;
 }
 
@@ -272,6 +299,7 @@ export function selectConceptEvidence(results = [], subject, intent, limit = 8) 
     if (!/^https?:$/.test(url.protocol) || url.username || url.password) return [];
     const excerpt = normalizeSearchValue(result.snippet);
     if (excerpt.length < 16 || /^(?:sign in|log in|enable javascript|access denied|just a moment|verify you are human)\b/.test(excerpt)) return [];
+    if (!isExplanatoryReference(result, subject, intent)) return [];
     const score = conceptScore(result, subject, intent);
     return score ? [{ result, score, host: url.hostname.replace(/^www\./, '') }] : [];
   }).sort((a, b) => b.score - a.score);

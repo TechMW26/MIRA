@@ -9,9 +9,27 @@ import {
   selectDefinitionEvidence,
   selectConceptEvidence,
   conceptReferenceRelevant,
+  isExplanatoryReference,
   normalizeDefinitionIntent,
   rankSearchResults,
 } from './searchRelevance.js';
+
+test('concept galleries favor explainers over namesake film retrospectives and speculative personal claims', () => {
+  const scope = {kind:'concept',qualifier:'chaos theory dynamical systems'};
+  const video = {platform:'youtube',url:'https://www.youtube.com/watch?v=12345678901',snippet:'The Butterfly Effect. Chaos and suspense.'};
+  assert.equal(conceptReferenceRelevant({...video,title:'Exploring The Bleak Chaos of THE BUTTERFLY EFFECT'},'butterfly effect',scope),false);
+  assert.equal(conceptReferenceRelevant({...video,title:'Chaos: The Science of the Butterfly Effect'},'butterfly effect',scope),true);
+  assert.equal(conceptReferenceRelevant({...video,title:'Chaos Theory and The Butterfly Effect'},'butterfly effect',scope),true);
+  const physics = {kind:'concept',qualifier:'physics multiverse cosmology'};
+  const article = {url:'https://magazine.example/essay',title:'A Version of You From a Parallel Universe Could Be Manipulating Your Life',snippet:'An opinion on parallel universes and quantum physics.'};
+  assert.deepEqual(selectConceptEvidence([article],'parallel universe',physics),[]);
+  assert.equal(conceptReferenceRelevant({...video,title:'How parallel universes might mean we are immortal (and explain déjà vu)',snippet:'A podcast on quantum physics and the multiverse.'},'parallel universe',physics),false);
+  assert.equal(isExplanatoryReference({...article,title:'Could parallel universes exist?'},'parallel universe',physics),true);
+  assert.equal(isExplanatoryReference({title:'Rainbows in optics'},'rainbows',{kind:'concept',qualifier:'optics'}),true);
+  assert.equal(isExplanatoryReference({title:'प्रकाश का अपवर्तन'},'अपवर्तन',{kind:'concept',qualifier:'भौतिकी'}),true);
+  assert.equal(isExplanatoryReference({title:'Qué es la entropía'},'entropía',{kind:'concept',qualifier:'física'}),true);
+  assert.equal(isExplanatoryReference({...video,title:'Exploring The Bleak Chaos of THE BUTTERFLY EFFECT'},'The Butterfly Effect film',{kind:'entity',qualifier:'film'}),true);
+});
 
 test('a failed topic classification still rejects a movie recap for a neutral definition', () => {
   const item = { title: 'The Butterfly Effect 2004 Movie Explained', snippet: 'The butterfly effect is a film about alternate endings.', url: 'https://example.org/story' };
