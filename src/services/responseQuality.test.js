@@ -34,6 +34,11 @@ test('public definitions show retrieved source links even when the model supplie
   assert.equal(appendDefinitionSources('See [this project](https://invented.example/) [S98]', records), 'See this project\n\nLookup source: [example.org](<https://www.example.org/about>)');
 });
 
+test('an empty definition lookup removes unsupported citations cleanly from prose', () => {
+  const answer = 'This is hypothetical [S1]. [Source](https://invented.example/). A web check was inconclusive.';
+  assert.equal(appendDefinitionSources(answer, []), 'This is hypothetical. A web check was inconclusive.');
+});
+
 test('retrieval success does not prove the requested fact', () => {
   const check = answer => assessResponseQuality({ answer, userQuery: 'Who owns Amevi now?', searchData: yachtSearch });
   assert.equal(check('I cannot verify current ownership. The article names an owner but gives no date.').ok, true);

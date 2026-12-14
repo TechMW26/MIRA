@@ -119,17 +119,21 @@ export function appendDefinitionSources(answer, results = [], { showReferences =
   });
   const known = new Set(sources.filter(Boolean).map(source => source.url));
   let hasCitation = false;
+  if (!known.size) {
+    // A citation presented as its own sentence has no useful label to retain.
+    answer = answer.replace(/(^|[.!?][ \t]+|\n[ \t]*)\[(?:source|reference|citation)(?:\s+\d+)?\]\((?:<[^>\n]+>|https?:\/\/[^\s)]+)\)[.!]?(?=\s|$)[ \t]*/gi, '$1');
+  }
   let text = answer.replace(/\[([^\]\n]+)\]\((?:<([^>\n]+)>|(https?:\/\/[^\s)]+))\)/g, (link, label, wrapped, raw) => {
     const href = wrapped || raw;
     if (!URL.canParse(href) || !known.has(new URL(href).href)) return label;
     hasCitation = true;
     return link;
   });
-  text = text.replace(/\[S\d+(?:,\s*S\d+)*\](?:[ \t]*\[S\d+(?:,\s*S\d+)*\])*/g, group => {
+  text = text.replace(/([ \t]*)\[S\d+(?:,\s*S\d+)*\](?:[ \t]*\[S\d+(?:,\s*S\d+)*\])*/g, (group, space) => {
     const links = new Set([...group.matchAll(/S(\d+)/g)].map(match => sources[Number(match[1]) - 1]?.link).filter(Boolean));
     if (!links.size) return '';
     hasCitation = true;
-    return [...links].join(' · ');
+    return space + [...links].join(' · ');
   }).trimEnd();
   const first = sources.find(Boolean);
   if (hasCitation || !first) return text;

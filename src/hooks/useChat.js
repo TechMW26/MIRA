@@ -2480,7 +2480,9 @@ export default function useChat() {
           let requestedWebSearchQuery = '';
           let recoveringToolLookup = false;
           let attemptedTextRepair = false;
-          const definitionGuidance = definitionSubject ? buildSearchToolGuidance({ ...retrievalPolicy, definitionIntent }) : undefined;
+          const definitionGuidance = definitionSubject ? buildSearchToolGuidance({
+            ...retrievalPolicy, definitionIntent, hasDefinitionEvidence: Boolean(groundingSearchData?.results?.length),
+          }) : undefined;
           const finishTextRepair = async (sources, turns = history) => {
             attemptedTextRepair = true;
             setIsSearching(false);
@@ -3768,6 +3770,8 @@ export default function useChat() {
                 ? groundingSearchData.results.map(source => ({ url: researchSourceUrl(source?.url) }))
                 : groundingSearchData.results;
               fullText = appendDefinitionSources(fullText, sourceRecords);
+            } else if (definitionSubject) {
+              fullText = appendDefinitionSources(fullText, []);
             }
             completedAnswer = fullText;
             if (options.voice) {

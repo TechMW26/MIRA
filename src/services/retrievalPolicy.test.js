@@ -3,6 +3,12 @@ import assert from 'node:assert/strict';
 import { shouldRunAgentTask } from './agentTask.js';
 import { buildSearchToolGuidance, decideRetrievalPolicy, declinesWebResearch, definitionLookupScope } from './retrievalPolicy.js';
 
+test('unverified definitions receive source-free guidance without example citation IDs', () => {
+  const guidance = buildSearchToolGuidance({definitionSubject:'event horizon', definitionIntent:{kind:'concept'}, hasDefinitionEvidence:false});
+  assert.match(guidance, /web check was inconclusive/);
+  assert.doesNotMatch(guidance, /\[S\d+\]/);
+});
+
 test('verifies the literal name before answering a public definition', () => {
   for (const [request, name] of [
     ['Can you tell me what an algaetree is ?', 'algaetree'],

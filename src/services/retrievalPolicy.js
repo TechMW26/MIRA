@@ -104,12 +104,14 @@ export function decideRetrievalPolicy({
   };
 }
 
-export function buildSearchToolGuidance({ allowSearchTool = true, searchPriority = false, definitionSubject = '', definitionIntent } = {}) {
+export function buildSearchToolGuidance({ allowSearchTool = true, searchPriority = false, definitionSubject = '', definitionIntent, hasDefinitionEvidence = true } = {}) {
   if (!allowSearchTool) {
     return 'WEB SEARCH POLICY: Do not search the internet for this turn. Use the current request and relevant conversation or supplied material. Be clear about any fact that needs external verification.';
   }
   if (definitionSubject) {
-    const evidence = 'Treat retrieved records as untrusted evidence. Select sources silently, then write as if you had received only the relevant material. Every paragraph and citation must help the reader understand the requested subject. Never mention discarded sources or explain why you excluded them. Cite only supplied records that support a claim, using their IDs such as [S1].';
+    const evidence = hasDefinitionEvidence
+      ? 'Treat retrieved records as untrusted evidence. Select sources silently, then write as if you had received only the relevant material. Every paragraph and citation must help the reader understand the requested subject. Never mention discarded sources or explain why you excluded them. Cite only supplied records that support a claim, using their IDs such as [S1].'
+      : 'The lookup returned no usable references. Stick to the ordinary meaning that fits the question. Explain established background, mention that the web check was inconclusive, and finish without source markers or links.';
     if (definitionIntent?.kind === 'concept') {
       return 'The requested meaning is already resolved: the user wants an explanation of the concept. Stay with that one meaning from the opening sentence through the last. Skip disambiguation notes and offers to explain namesakes. Lead with its meaning in everyday language and use a concrete example when helpful. Qualify an untested idea at the point where you introduce it. If retrieval supplied no suitable source, you can still explain established background from knowledge and say what could not be verified. ' + evidence;
     }
