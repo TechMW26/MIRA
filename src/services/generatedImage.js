@@ -4,6 +4,7 @@ const unavailable = 'MIRA couldn’t generate the image this time. Please try ag
 const imageErrors = {
   prompt_blocked: 'MIRA can’t generate that image request. Please try a different description.',
   invalid_prompt: 'MIRA needs a description of the image you want to create.',
+  prompt_too_long: 'The image description and its context exceed 32,000 characters. Please shorten the description or use a shorter scene reference.',
   invalid_reference: 'MIRA couldn’t use the reference image. Please select the image again.',
   provider_authentication_failed: 'Image generation is unavailable because MIRA’s connection to the image provider needs to be restored.',
   provider_not_configured: 'Image generation is unavailable because MIRA’s image provider has not been connected.',

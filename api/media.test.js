@@ -92,6 +92,7 @@ test('stores the exact generated image once with its correct type, retention and
   assert.equal(image.url, `https://blob.example.test/${image.pathname}`);
   assert.equal(image.contentType, 'image/png');
   assert.equal(image.provider, 'pollinations');
+  assert.equal(image.model, 'black-forest-labs/flux.2-max');
   assert.equal(image.mode, 'generate');
   assert.equal(image.expiresAt - image.createdAt, 30 * 24 * 60 * 60 * 1000);
   assert.equal(verifyMediaPath(image.pathname, image.deleteToken), true);
@@ -107,4 +108,23 @@ test('upload failures return a storage error without exposing SDK messages or an
   assert.equal(payload.code, 'storage_write_failed');
   assert.doesNotMatch(payload.error, /private storage transport details/);
   assert.equal(payload.image, undefined);
+});
+
+test('long scene details and literal line breaks survive both generation and storage', async t => {
+  const provider = mockImageProvider(t);
+  const prompt = 'A detailed landscape. '.repeat(230) + '\nPoster text:\nOPEN\nTODAY';
+  const response = await handlePersistImage({ ...requestBody, prompt }, {
+    save: async () => ({ url: 'https://blob.example.test/image.png' }),
+  });
+  assert.equal(response.status, 200);
+  assert.equal(JSON.parse(provider.mock.calls[0].arguments[1].body).prompt, prompt);
+  assert.equal((await response.json()).image.prompt, prompt);
+});
+
+test('an oversized image description is reported before any provider call', async t => {
+  const provider = mockImageProvider(t);
+  const response = await handlePersistImage({ ...requestBody, prompt: 'a'.repeat(32_001) });
+  assert.equal(response.status, 400);
+  assert.equal((await response.json()).code, 'prompt_too_long');
+  assert.equal(provider.mock.callCount(), 0);
 });

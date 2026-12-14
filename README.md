@@ -9,7 +9,7 @@ A conversational, research, vision, and media assistant backed by MIRA and DeepS
 - **Chat Interface** — Streaming responses, markdown rendering, syntax-highlighted code
 - **Permission-gated Chrome MCP inspection** — Agents can request structured website documentation only after user approval
 - **Image Analysis** — Pollinations vision (OpenAI-compatible API)
-- **Image Generation** — Pollinations generates and edits images. MIRA uses Vercel AI Gateway when Pollinations credentials or account credit are unavailable, then saves each result to the chat.
+- **Image Generation** — FLUX.2 Max creates images and edits the previous image in chat. Both Pollinations and the Vercel AI Gateway fallback use this model. MIRA saves the image and its model identifier with the chat.
 - **Project Management** — Organize conversations into projects
 - **Authentication** — Email/password registration and login via Firebase
 - **Chat History** — Full conversation persistence with Firebase Realtime Database

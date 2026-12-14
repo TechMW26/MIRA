@@ -20,26 +20,26 @@ beforeEach((t) => {
   process.env.POLLINATIONS_API_KEY = 'test-key';
 });
 
-test('uses Klein for fresh images and cannot accept a client-selected model', () => {
+test('uses FLUX.2 Max for fresh images and cannot accept a client-selected model', () => {
   const payload = buildPollinationsPayload({
     prompt: 'an elephant',
     width: 1024,
     height: 1024,
     model: 'zimage',
   });
-  assert.equal(payload.model, 'klein');
+  assert.equal(payload.model, 'black-forest-labs/flux.2-max');
   assert.equal(payload.image, undefined);
   assert.equal(payload.response_format, 'b64_json');
 });
 
-test('uses Kontext and sends the exact previous image for edits', () => {
+test('uses FLUX.2 Max and sends the exact previous image for edits', () => {
   const payload = buildPollinationsPayload({
     prompt: 'make the sky blue',
     width: 1024,
     height: 1024,
     referenceImage: 'https://blob.example/previous.png',
   });
-  assert.equal(payload.model, 'kontext');
+  assert.equal(payload.model, 'black-forest-labs/flux.2-max');
   assert.equal(payload.image, 'https://blob.example/previous.png');
 });
 
@@ -56,7 +56,7 @@ test('requires a server-side Pollinations key', async () => {
   }
 });
 
-test('posts a fresh generation to Pollinations with Klein and bearer authentication', async () => {
+test('posts a fresh generation to Pollinations with FLUX.2 Max and bearer authentication', async () => {
   const originalFetch = globalThis.fetch;
   const originalKey = process.env.POLLINATIONS_API_KEY;
   const requests = [];
@@ -80,7 +80,7 @@ test('posts a fresh generation to Pollinations with Klein and bearer authenticat
     assert.equal(requests[0].url, 'https://gen.pollinations.ai/v1/images/generations');
     assert.equal(requests[0].options.method, 'POST');
     assert.equal(requests[0].options.headers.Authorization, 'Bearer server-secret');
-    assert.equal(requests[0].body.model, 'klein');
+    assert.equal(requests[0].body.model, 'black-forest-labs/flux.2-max');
     assert.equal(requests[0].body.image, undefined);
   } finally {
     globalThis.fetch = originalFetch;
@@ -89,7 +89,7 @@ test('posts a fresh generation to Pollinations with Klein and bearer authenticat
   }
 });
 
-test('posts edits with Kontext and the previous image reference', async () => {
+test('posts edits with FLUX.2 Max and the previous image reference', async () => {
   const originalFetch = globalThis.fetch;
   const originalKey = process.env.POLLINATIONS_API_KEY;
   let body;
@@ -110,7 +110,7 @@ test('posts edits with Kontext and the previous image reference', async () => {
     const response = await GET(new Request(requestUrl));
     assert.equal(response.status, 200);
     assert.equal(response.headers.get('x-mira-image-mode'), 'edit');
-    assert.equal(body.model, 'kontext');
+    assert.equal(body.model, 'black-forest-labs/flux.2-max');
     assert.equal(body.image, 'https://blob.example/previous.png');
   } finally {
     globalThis.fetch = originalFetch;
@@ -205,6 +205,11 @@ for (const status of [401, 402]) {
     const target = new URL(upstream.mock.calls[1].arguments[0]);
     assert.equal(target.hostname, 'ai-gateway.vercel.sh');
     assert.equal(target.pathname, '/v1/images/generations');
+    const body = JSON.parse(upstream.mock.calls[1].arguments[1].body);
+    assert.equal(body.model, 'bfl/flux-2-max');
+    assert.equal(body.prompt, 'a flying elephant');
+    assert.equal(body.size, '1024x1024');
+    assert.equal(response.headers.get('x-mira-image-model'), body.model);
   });
 }
 
@@ -220,7 +225,10 @@ test('edits the original reference through the gateway when Pollinations is unco
   assert.equal(provider.mock.callCount(), 1);
   const [url, options] = provider.mock.calls[0].arguments;
   assert.equal(new URL(url).pathname, '/v1/images/edits');
-  assert.deepEqual(JSON.parse(options.body).images, [{ image_url: referenceImage }]);
+  const body = JSON.parse(options.body);
+  assert.equal(body.model, 'bfl/flux-2-max');
+  assert.equal(response.headers.get('x-mira-image-model'), body.model);
+  assert.deepEqual(body.images, [{ image_url: referenceImage }]);
 });
 
 for (const [status, code, expectedCode] of [

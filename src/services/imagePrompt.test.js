@@ -2,71 +2,100 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   cleanImagePrompt,
+  extractImagePrompt,
+  imagePromptCaption,
   imagePromptSeed,
-  normalizeImageGenerationOutput,
+  prepareImageGeneration,
   resolveImageSceneContext,
 } from './imagePrompt.js';
 
-test('resolves above-scene references and rejects clarification text as a prompt', () => {
+test('uses the requested subject even when a model embellishes or returns a placeholder', () => {
+  const subject = 'a flying elephant';
+  for (const suggestion of ['...', 'family portrait', 'a flying elephant, huge feathered wings above a golden savanna']) {
+    const result = prepareImageGeneration({
+      modelText: `[IMAGE_GEN: ${suggestion}]`,
+      userText: `Please generate an image of ${subject}`,
+    });
+    assert.equal(result.prompt, subject);
+    assert.equal(result.caption, subject);
+    assert.equal(extractImagePrompt(result.content), subject);
+  }
+});
+
+test('preserves counts, camera, dimensions, exclusions, medium and exact visible text', () => {
+  const request = 'Generate a photograph of exactly 3 elephants, the smallest wearing a red hat, low angle, 16:9, no people, sign reading "[SAVE WATER]"';
+  const result = prepareImageGeneration({ modelText: '[IMAGE_GEN: an elephant in a savanna]', userText: request });
+  assert.equal(result.prompt, request);
+  assert.equal(extractImagePrompt(result.content), request);
+  assert.equal(cleanImagePrompt('Create an image of a sign reading "[OPEN]"'), 'a sign reading "[OPEN]"');
+});
+
+test('local spatial references and possessives do not pull in unrelated history', () => {
+  const userText = 'Create an image of an elephant flying above the clouds with its trunk curled';
+  const history = [{ role: 'assistant', content: 'A fox beside a blue lake.' }];
+  assert.equal(resolveImageSceneContext(userText, history), '');
+  assert.equal(prepareImageGeneration({ userText }).prompt, 'an elephant flying above the clouds with its trunk curled');
+});
+
+test('resolves a referenced scene from conversation and asks when the source is absent', () => {
   const scene = 'A red fox beside a blue lake under snowy mountains.';
   const request = 'Can you create an image of the above scene!';
-  const context = resolveImageSceneContext(request, [{role:'assistant',content:scene}]);
-  assert.equal(context, scene);
-  const output = normalizeImageGenerationOutput('I am ready to help. Please provide the details of the scene.', request, context);
-  assert.ok(output.includes(scene));
-  assert.ok(!output.includes('Please provide'));
-  assert.ok(!output.includes('ADDITIVE VISUAL'));
-  assert.ok(!normalizeImageGenerationOutput('[IMAGE_GEN: random portrait]', request).includes('[IMAGE_GEN:'));
-  assert.equal(resolveImageSceneContext('Create an image of a yellow boat', [{role:'assistant',content:scene}]), '');
+  const history = [
+    { role: 'assistant', content: scene },
+    { role: 'assistant', content: 'Please provide the details of the scene.' },
+  ];
+  const sceneContext = resolveImageSceneContext(request, history);
+  assert.equal(sceneContext, scene);
+  const result = prepareImageGeneration({ modelText: '[IMAGE_GEN: a fox in a jungle]', userText: request, sceneContext });
+  assert.ok(result.prompt.includes(scene));
+  assert.doesNotMatch(result.prompt, /jungle|Please provide/);
+  assert.ok(extractImagePrompt(result.content).includes(scene));
+  assert.equal(prepareImageGeneration({ modelText: '[IMAGE_GEN: a random portrait]', userText: request }).prompt, undefined);
+  assert.equal(resolveImageSceneContext('Create an image of that fox in watercolor', history), scene);
 });
 
-test('falls back to the user subject when the model returns a placeholder', () => {
-  assert.equal(
-    normalizeImageGenerationOutput('[IMAGE_GEN: ...]', 'Please generate an image of an elephant'),
-    '[IMAGE_GEN: MANDATORY USER REQUIREMENTS (preserve every detail exactly): an elephant]',
-  );
+test('edits the actual reference using only the current changes while retaining the history for conversation', () => {
+  const request = 'Change the hat to blue, remove the child, and keep the same camera angle';
+  const scene = 'A family portrait with a child, a red hat, and a low camera angle';
+  const result = prepareImageGeneration({
+    userText: request, sceneContext: scene, referenceImage: 'https://example.org/portrait.png',
+    modelText: '[IMAGE_GEN: polished portrait with new studio lighting]',
+  });
+  assert.ok(result.prompt.startsWith(request));
+  assert.ok(!result.prompt.includes(scene));
+  assert.match(result.prompt, /supplied image/);
+  assert.doesNotMatch(result.prompt, /studio lighting/);
+  assert.equal(result.caption, request);
+  assert.ok(extractImagePrompt(result.content).includes(scene));
+  assert.ok(extractImagePrompt(result.content).includes(request));
+  const second = prepareImageGeneration({
+    userText: 'Now make it green', sceneContext: extractImagePrompt(result.content),
+    referenceImage: 'https://example.org/blue-hat.png', useModelDescription: true,
+    modelText: '[IMAGE_GEN: swap the red hat for a blue one]',
+  });
+  assert.match(second.prompt, /Now make it green/);
+  assert.doesNotMatch(second.prompt, /blue|red|child/);
 });
 
-test('rejects unrelated generated prompts while preserving faithful enhancements', () => {
-  assert.equal(
-    normalizeImageGenerationOutput('[IMAGE_GEN: smiling family portrait]', 'Generate an image of an elephant'),
-    '[IMAGE_GEN: MANDATORY USER REQUIREMENTS (preserve every detail exactly): an elephant]',
-  );
-  assert.equal(
-    normalizeImageGenerationOutput('[IMAGE_GEN: majestic African elephant on a golden savanna]', 'Generate an image of an elephant'),
-    '[IMAGE_GEN: MANDATORY USER REQUIREMENTS (preserve every detail exactly): an elephant\n\nADDITIVE VISUAL REFINEMENT (must not override the requirements above): majestic African elephant on a golden savanna]',
-  );
+test('attachment-derived visual descriptions survive the generation step', () => {
+  const request = 'Turn this image into a watercolor';
+  const description = 'A grey cat seated on a patterned blue chair in watercolor.';
+  const result = prepareImageGeneration({
+    userText: request, modelText: `[IMAGE_GEN: ${description}]`, useModelDescription: true,
+  });
+  assert.ok(result.prompt.includes(description));
+  assert.ok(result.prompt.includes(request));
+  assert.equal(result.caption, request);
 });
 
-test('preserves counts, attributes, exact text, composition, and exclusions from a detailed request', () => {
-  const userPrompt = 'Generate exactly 3 elephants, the smallest wearing a red hat, beside a sign reading "SAVE WATER", low-angle composition, 16:9, with no people.';
-  const result = normalizeImageGenerationOutput(
-    '[IMAGE_GEN: elephants in a cinematic savanna with warm rim lighting]',
-    userPrompt,
-  );
-
-  assert.match(result, /MANDATORY USER REQUIREMENTS/);
-  for (const detail of ['3 elephants', 'smallest wearing a red hat', '"SAVE WATER"', 'low-angle', '16:9', 'no people']) {
-    assert.ok(result.includes(detail), `missing preserved detail: ${detail}`);
-  }
-  assert.match(result, /ADDITIVE VISUAL REFINEMENT/);
+test('cleans legacy nested prompts for cards, lightboxes and later edits', () => {
+  const initial = 'MANDATORY USER REQUIREMENTS (preserve every detail exactly): a flying elephant\n\nADDITIVE VISUAL REFINEMENT (must not override the requirements above): a winged elephant over a golden savanna';
+  assert.equal(imagePromptCaption(initial), 'a flying elephant');
+  const edited = `BASE SCENE (preserve unless explicitly changed): ${initial} MANDATORY USER CHANGES (apply exactly; these override conflicting base details): Raise the trunk ADDITIVE VISUAL REFINEMENT (must not override the requirements above): new rim lighting`;
+  assert.equal(imagePromptCaption(edited), 'a flying elephant Raise the trunk');
+  assert.equal(imagePromptCaption('A billboard reading "BASE SCENE"'), 'A billboard reading "BASE SCENE"');
 });
 
-test('keeps the base scene and applies every follow-up correction as an explicit override', () => {
-  const result = normalizeImageGenerationOutput(
-    '[IMAGE_GEN: polished portrait with balanced studio lighting]',
-    'Change the hat to blue, remove the child, and keep the same camera angle',
-    'A family portrait with a child, a red hat, and a low camera angle',
-  );
-
-  assert.match(result, /BASE SCENE/);
-  assert.match(result, /family portrait with a child, a red hat, and a low camera angle/);
-  assert.match(result, /MANDATORY USER CHANGES/);
-  assert.match(result, /Change the hat to blue, remove the child, and keep the same camera angle/);
-  assert.match(result, /override conflicting base details/);
-});
-
-test('cleans image request boilerplate and derives prompt-specific seeds', () => {
-  assert.equal(cleanImagePrompt('Please create an image of a red fox'), 'a red fox');
+test('derives prompt-specific seeds', () => {
   assert.notEqual(imagePromptSeed('elephant'), imagePromptSeed('family portrait'));
 });

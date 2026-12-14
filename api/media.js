@@ -6,7 +6,6 @@ import { generateImageResponse } from './generate-image.js';
 
 const RETENTION_DAYS = 30;
 const RETENTION_MS = RETENTION_DAYS * 24 * 60 * 60 * 1000;
-const MAX_PROMPT_CHARS = 4000;
 const NSFW_PROMPT_PATTERN = /\b(nude|nudity|naked|explicit|erotic|porn|pornographic|xxx|18\+|lewd|nsfw|genitals?|penis|vagina|sex|sexual|breasts?|nipples?)\b/i;
 const INVALID_PROMPT_PATTERN = /(?:^|\[)(?:using tools?|mira_tool)|^(?:\.{2,}|…+|image|picture|photo|generated image)$/i;
 const IMAGE_EXTENSIONS = new Map([
@@ -19,12 +18,6 @@ function json(payload, status = 200) {
     status,
     headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
   });
-}
-
-function cleanPrompt(value = '') {
-  const compact = String(value || '').replace(/\s+/g, ' ').trim();
-  if (compact.length <= MAX_PROMPT_CHARS) return compact;
-  return compact.slice(0, MAX_PROMPT_CHARS).replace(/\s+\S*$/, '').trim();
 }
 
 function safeId(value = '') {
@@ -50,7 +43,7 @@ export function verifyMediaPath(pathname, token) {
 }
 
 export async function handlePersistImage(body, { save = put, signal, gatewayToken } = {}) {
-  const prompt = cleanPrompt(body?.prompt || '');
+  const prompt = String(body?.prompt || '').trim();
   const userId = safeId(body?.userId || '');
   const conversationId = safeId(body?.conversationId || '');
   const messageId = safeId(body?.messageId || '');
@@ -108,6 +101,7 @@ export async function handlePersistImage(body, { save = put, signal, gatewayToke
       pathname,
       contentType,
       provider: response.headers.get('x-mira-image-provider') || 'pollinations',
+      model: response.headers.get('x-mira-image-model'),
       prompt,
       safety: effectiveSafety,
       nsfw,

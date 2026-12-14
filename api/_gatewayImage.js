@@ -2,6 +2,7 @@ import { decodeImageResponse } from './_generatedImageBytes.js';
 import { validatePublicHttpUrl } from './_publicUrl.js';
 
 const origin = 'https://ai-gateway.vercel.sh/v1/images';
+export const GATEWAY_IMAGE_MODEL = 'bfl/flux-2-max';
 
 export function gatewayImageToken(req) {
   const platformToken = process.env.VERCEL === '1' ? req?.headers?.get('x-vercel-oidc-token') : '';
@@ -17,15 +18,14 @@ export async function generateGatewayImage({ token, prompt, width, height, refer
   if (editing && (!validatePublicHttpUrl(referenceImage) || !referenceImage.startsWith('https://'))) {
     throw gatewayError(400, 'invalid_reference');
   }
-  const body = editing
-    ? { model: 'bfl/flux-kontext-pro', prompt, images: [{ image_url: referenceImage }] }
-    : { model: 'bfl/flux-2-klein-4b', prompt, size: `${width}x${height}` };
-  const timeout = AbortSignal.timeout(48_000);
+  const input = editing
+    ? { images: [{ image_url: referenceImage }] }
+    : { size: `${width}x${height}` };
   const response = await fetch(`${origin}/${editing ? 'edits' : 'generations'}`, {
     method: 'POST',
     headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ ...body, n: 1, response_format: 'b64_json' }),
-    signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+    body: JSON.stringify({ model: GATEWAY_IMAGE_MODEL, prompt, ...input, n: 1, response_format: 'b64_json' }),
+    signal,
     redirect: 'error',
   });
   if (!response.ok) {

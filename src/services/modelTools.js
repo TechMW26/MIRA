@@ -74,7 +74,7 @@ export const MODEL_TOOLS = [
     goal: { type: 'string', description: 'The complete original goal, including constraints and expected final output.' },
   }, ['goal']),
   functionTool('image.generate', 'Generate or refine an image while preserving every user-specified detail.', {
-    prompt: { type: 'string', description: 'A complete visual prompt that retains every requested subject, count, attribute, exact text, composition, style, and exclusion; added detail must be compatible.' },
+    prompt: { type: 'string', description: 'Use the requested visual subject and details, including counts, text, composition, style and exclusions. Resolve references from the supplied context. Keep unspecified creative choices open unless the user asks you to invent them.' },
   }, ['prompt']),
   functionTool('video.generate', 'Generate or refine a short video.', {
     prompt: { type: 'string', description: 'A complete video generation prompt.' },

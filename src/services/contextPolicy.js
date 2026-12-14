@@ -1,6 +1,7 @@
+import { extractImagePrompt, imagePromptCaption } from './imagePrompt.js';
+
 const GREETING_WORDS_PATTERN = /^(?:(?:hi+|hii+|hello+|hey+|heya+|yo+|sup+|ssup+|wassup|wazzup|howdy|hola|namaste)\s*){1,3}$/i;
 const GREETING_CHECK_IN_PATTERN = /^(?:(?:hi+|hii+|hello+|hey+|heya+|yo+|sup+|ssup+|wassup|wazzup|howdy|hola|namaste)\s+)?(?:what'?s\s+up|whats\s+up|how\s+are\s+(?:you|u)|how'?s\s+it\s+going|good\s+(?:morning|afternoon|evening))$/i;
-const IMAGE_GEN_PATTERN = /\[IMAGE_GEN(?:\:\s*|\]\s*)([\s\S]*?)(?:\]|$)/i;
 const MIRA_PRONOUN_QUESTION = /^(?:mira )?(?:(?:what are|what's|what is) your (?:pronouns|gender)|(?:what|which) pronouns do you use|are you (?:male or female|female or male|(?:a )?(?:woman|man)|female|male))(?: please)?$/i;
 
 function normalizeConversationalPrompt(text = '') {
@@ -60,7 +61,7 @@ export function getPreviousGeneratedImageContext(history = []) {
     const message = history[index];
     if (message?.role !== 'assistant') continue;
     const content = String(message?.promptContent || message?.content || '');
-    const prompt = content.match(IMAGE_GEN_PATTERN)?.[1]?.trim() || '';
+    const prompt = imagePromptCaption(extractImagePrompt(content));
     if (!prompt) continue;
     const generatedImage = message?.generatedMedia?.images?.[0];
     const referenceImage = typeof generatedImage?.url === 'string'

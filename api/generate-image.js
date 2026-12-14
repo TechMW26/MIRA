@@ -1,26 +1,20 @@
-export const config = { maxDuration: 90 };
-import { gatewayImageToken, generateGatewayImage } from './_gatewayImage.js';
+export const config = { maxDuration: 120 };
+import { GATEWAY_IMAGE_MODEL, gatewayImageToken, generateGatewayImage } from './_gatewayImage.js';
 import { decodeImageResponse } from './_generatedImageBytes.js';
 import { guardRequest } from './_requestSecurity.js';
 
 const DEFAULT_SIZE = 1024;
-const MAX_PROMPT_CHARS = 4000;
+const MAX_PROMPT_CHARS = 32_000;
 const MAX_REFERENCE_URL_CHARS = 4096;
-const UPSTREAM_TIMEOUT_MS = 26000;
+// Leave time within the 120s function duration to save the completed image.
+const GENERATION_TIMEOUT_MS = 100_000;
 const NSFW_PROMPT_PATTERN = /\b(nude|nudity|naked|explicit|erotic|porn|pornographic|xxx|18\+|lewd|nsfw|genitals?|penis|vagina|sex|sexual|breasts?|nipples?)\b/i;
 const INVALID_PROMPT_PATTERN = /(?:^|\[)(?:using tools?|mira_tool)|^(?:\.{2,}|…+|image|picture|photo|generated image)$/i;
 const POLLINATIONS_ORIGIN = String(process.env.POLLINATIONS_API_URL || 'https://gen.pollinations.ai')
   .trim()
   .replace(/\/+$/, '');
 const POLLINATIONS_GENERATIONS_URL = `${POLLINATIONS_ORIGIN}/v1/images/generations`;
-const FRESH_IMAGE_MODEL = 'klein';
-const EDIT_IMAGE_MODEL = 'kontext';
-
-function compactPrompt(value = '') {
-  const compact = String(value || '').replace(/\s+/g, ' ').trim();
-  if (compact.length <= MAX_PROMPT_CHARS) return compact;
-  return compact.slice(0, MAX_PROMPT_CHARS).replace(/\s+\S*$/, '').trim();
-}
+const POLLINATIONS_IMAGE_MODEL = 'black-forest-labs/flux.2-max';
 
 function boundedSize(value) {
   const size = Number(value || DEFAULT_SIZE);
@@ -46,7 +40,7 @@ export function buildPollinationsPayload({ prompt, width, height, referenceImage
 
   return {
     prompt,
-    model: normalizedReference ? EDIT_IMAGE_MODEL : FRESH_IMAGE_MODEL,
+    model: POLLINATIONS_IMAGE_MODEL,
     n: 1,
     size: `${width}x${height}`,
     quality: 'high',
@@ -57,10 +51,9 @@ export function buildPollinationsPayload({ prompt, width, height, referenceImage
 }
 
 function fetchPollinationsImage(payload, pollinationsKey, signal) {
-  const timeout = AbortSignal.timeout(UPSTREAM_TIMEOUT_MS);
   return fetch(POLLINATIONS_GENERATIONS_URL, {
     method: 'POST',
-    signal: signal ? AbortSignal.any([timeout, signal]) : timeout,
+    signal,
     headers: {
       Authorization: `Bearer ${pollinationsKey}`,
       'Content-Type': 'application/json',
@@ -72,7 +65,7 @@ function fetchPollinationsImage(payload, pollinationsKey, signal) {
   });
 }
 
-function imageResponse({ bytes, contentType }, provider, referenceImage) {
+function imageResponse({ bytes, contentType }, provider, model, referenceImage) {
   return new Response(bytes, {
     status: 200,
     headers: {
@@ -81,6 +74,7 @@ function imageResponse({ bytes, contentType }, provider, referenceImage) {
       'Access-Control-Allow-Origin': '*',
       'X-MIRA-Safety': 'safe',
       'X-MIRA-Image-Provider': provider,
+      'X-MIRA-Image-Model': model,
       'X-MIRA-Image-Mode': referenceImage ? 'edit' : 'generate',
     },
   });
@@ -121,7 +115,10 @@ function upstreamFailureResponse(status, code) {
 }
 
 export async function generateImageResponse({ prompt, width, height, referenceImage = '', signal, gatewayToken = gatewayImageToken() }) {
-  const rawPrompt = compactPrompt(prompt);
+  const rawPrompt = String(prompt || '').trim();
+  if (rawPrompt.length > MAX_PROMPT_CHARS) {
+    return failureResponse(400, 'prompt_too_long', 'The image description exceeds the provider limit of 32,000 characters.');
+  }
   if (!rawPrompt) {
     return failureResponse(400, 'invalid_prompt', 'Missing prompt');
   }
@@ -139,19 +136,21 @@ export async function generateImageResponse({ prompt, width, height, referenceIm
 
   const pollinationsKey = process.env.POLLINATIONS_IMAGE_API_KEY?.trim()
     || process.env.POLLINATIONS_API_KEY?.trim();
+  const timeout = AbortSignal.timeout(GENERATION_TIMEOUT_MS);
+  const generationSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
   const imageRequest = {
     prompt: rawPrompt,
     width: boundedSize(width),
     height: boundedSize(height),
     referenceImage: normalizedReference,
-    signal,
+    signal: generationSignal,
   };
   try {
-    signal?.throwIfAborted();
+    generationSignal.throwIfAborted();
     if (pollinationsKey) {
-      const upstream = await fetchPollinationsImage(buildPollinationsPayload(imageRequest), pollinationsKey, signal);
+      const upstream = await fetchPollinationsImage(buildPollinationsPayload(imageRequest), pollinationsKey, generationSignal);
       if (upstream.ok) {
-        return imageResponse(await decodeImageResponse(upstream), 'pollinations', normalizedReference);
+        return imageResponse(await decodeImageResponse(upstream), 'pollinations', POLLINATIONS_IMAGE_MODEL, normalizedReference);
       }
       const detail = await upstream.json().catch(() => null);
       const code = detail?.error?.code;
@@ -162,9 +161,9 @@ export async function generateImageResponse({ prompt, width, height, referenceIm
     } else if (!gatewayToken) {
       return failureResponse(503, 'provider_not_configured', 'The image provider is not configured.');
     }
-    signal?.throwIfAborted();
+    generationSignal.throwIfAborted();
     const image = await generateGatewayImage({ ...imageRequest, token: gatewayToken });
-    return imageResponse(image, 'vercel-ai-gateway', normalizedReference);
+    return imageResponse(image, 'vercel-ai-gateway', GATEWAY_IMAGE_MODEL, normalizedReference);
   } catch (error) {
     if (signal?.aborted) return failureResponse(499, 'request_aborted', 'The image request was cancelled.');
     if (error?.status) return upstreamFailureResponse(error.status, error.code);

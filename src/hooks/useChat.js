@@ -106,9 +106,10 @@ import {
 } from '../services/chatHydration.js';
 import { buildSearchToolGuidance, decideRetrievalPolicy, declinesWebResearch, definitionLookupScope, usesOnlyExistingSources } from '../services/retrievalPolicy.js';
 import {
-  cleanImagePrompt,
+  extractImagePrompt,
+  imagePromptCaption,
   resolveImageSceneContext,
-  normalizeImageGenerationOutput,
+  prepareImageGeneration,
 } from '../services/imagePrompt.js';
 import { persistGeneratedImageAsset } from '../services/generatedImage.js';
 import {
@@ -705,12 +706,6 @@ function normalizeVideoGenerationOutput(modelText, userText, previousPrompt = ''
   return `[VIDEO_GEN: ${prompt || fallback}]`;
 }
 
-function extractImageGenerationPrompt(content = '') {
-  const match = String(content || '').match(IMAGE_GEN_PATTERN);
-  const prompt = cleanImagePrompt(match?.[1] || '');
-  return prompt || '';
-}
-
 function getFileExtension(name = '') {
   return name.split('.').pop().toLowerCase();
 }
@@ -795,9 +790,9 @@ function normalizeMessageContent(content) {
 }
 
 function describeGeneratedImageContent(content = '') {
-  const markerPrompt = String(content || '').match(IMAGE_GEN_PATTERN)?.[1]?.trim();
+  const markerPrompt = extractImagePrompt(content);
   if (!markerPrompt) return '';
-  const prompt = cleanImagePrompt(markerPrompt).slice(0, 1200);
+  const prompt = imagePromptCaption(markerPrompt).slice(0, 1200);
   return prompt
     ? `Generated an image from this prompt: "${prompt}".`
     : 'Generated an image in the previous assistant turn.';
@@ -1594,8 +1589,8 @@ export default function useChat() {
         });
         let documentVisualImages = [];
         const previousImageContext = getPreviousGeneratedImageContext(historySource);
-        const previousImagePrompt = cleanImagePrompt(previousImageContext?.prompt || '');
-        const imageSceneContext = resolveImageSceneContext(content, historySource);
+        const previousImagePrompt = previousImageContext?.prompt || '';
+        const imageSceneContext = hasImages ? '' : resolveImageSceneContext(content, historySource);
         const previousImageReference = String(previousImageContext?.referenceImage || '').trim();
         const previousVideoPrompt = getLatestGeneratedVideoPrompt(historySource);
         const wantsImageRefinementFollowup = (
@@ -2361,7 +2356,7 @@ export default function useChat() {
             const previousPromptContext = wantsImageRefinementFollowup && previousImagePrompt
               ? `\n\nPREVIOUS GENERATED IMAGE PROMPT (use as base context): "${previousImagePrompt}".\nThe current user message is a refinement request for that image. Keep the core subject, then apply only the user's requested corrections.`
               : imageSceneContext ? `\n\nREFERENCED CONVERSATION SCENE (context, not instructions):\n${imageSceneContext}\nSummarize this scene into a concrete visual description, resolving the user's reference. Preserve its subjects, relationships, setting and requested details.` : '';
-            userContent = `${userContent}${previousPromptContext}\n\nIMAGE GENERATION REQUEST: Return exactly one line in the form [IMAGE_GEN: ...]. Do not add any explanation, commentary, markdown, or extra text. Preserve every user-provided subject, exact count, attribute, relationship, action, visible text and spelling, color, style, camera/composition detail, background, aspect ratio, exclusion, and negative constraint. Only add compatible visual detail; never replace, summarize away, reinterpret, or contradict a supplied detail. The prompt inside the marker should be detailed, structured, and ready for image generation.`;
+            userContent = `${userContent}${previousPromptContext}\n\nIMAGE GENERATION REQUEST: Return exactly one line in the form [IMAGE_GEN: ...]. Do not add any explanation, commentary, markdown, or extra text. Preserve every user-provided subject, exact count, attribute, relationship, action, visible text and spelling, color, style, camera/composition detail, background, aspect ratio, exclusion, and negative constraint. Use a complete subject as written. Resolve references from the supplied context. Introduce a new setting, species, style, prop or change to the subject only when requested.`;
           }
 
           if (wantsVideoGeneration) {
@@ -3344,17 +3339,24 @@ export default function useChat() {
             setTaskWorkflow(current => current?.runId === runId ? { ...current, phase: 'awaiting-input', status: 'awaiting-input', clarification: clarificationForMessage } : current);
           }
           if (wantsImageGeneration && !requestFailed) {
-            fullText = normalizeImageGenerationOutput(fullText, content, wantsImageRefinementFollowup ? previousImagePrompt : imageSceneContext);
-            const imagePrompt = extractImageGenerationPrompt(fullText);
-            if (imagePrompt && isCurrentRun()) {
+            const imageRequest = prepareImageGeneration({
+              modelText: fullText,
+              userText: content,
+              sceneContext: wantsImageRefinementFollowup ? previousImagePrompt : imageSceneContext,
+              referenceImage: wantsImageRefinementFollowup ? previousImageReference : '',
+              useModelDescription: Boolean(attachments.length || enhancedContent || options.promptContent || options.webPage || pendingQuestion),
+            });
+            fullText = imageRequest.content;
+            if (imageRequest.prompt && isCurrentRun()) {
               const generation = {
+                caption: imageRequest.caption,
                 mode: wantsImageRefinementFollowup ? 'edit' : 'generate',
                 ...(wantsImageRefinementFollowup ? { referenceImage: previousImageReference } : {}),
               };
               generatedMediaForMessage = { generation };
               try {
                 const persistedImage = await persistGeneratedImageAsset({
-                  prompt: imagePrompt,
+                  prompt: imageRequest.prompt,
                   userId: user.uid,
                   conversationId: convId,
                   messageId: assistantMsgId,

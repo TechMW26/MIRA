@@ -6,6 +6,7 @@ import remarkGfm from 'remark-gfm';
 import CodeBlock from './CodeBlock';
 import { ReplyLearningControl } from './ReplyLearning';
 import { hasMarkdownCode } from '../../services/codeArtifacts.js';
+import { extractImagePrompt, imagePromptCaption } from '../../services/imagePrompt.js';
 import MindMap from './MindMap';
 import Chart from './Chart';
 import { MessageReferenceMedia } from './RelatedMedia';
@@ -13,14 +14,8 @@ import UserAvatar from '../common/UserAvatar';
 import { sanitizeDocumentContent } from '../../utils/documentContent.js';
 import { executeDesktopTool } from '../../services/desktopBridge.js';
 
-const IMAGE_GEN_PATTERN = /\[IMAGE_GEN(?:\:\s*|\]\s*)([\s\S]*?)(?:\]|$)/i;
 const VIDEO_GEN_PATTERN = /\[VIDEO_GEN(?:\:\s*|\]\s*)([\s\S]*?)(?:\]|$)/i;
 const NSFW_PROMPT_PATTERN = /\b(nude|nudity|naked|explicit|erotic|porn|pornographic|xxx|18\+|lewd|nsfw|genitals?|penis|vagina|sex|sexual|breasts?|nipples?)\b/i;
-
-function extractImagePrompt(content = '') {
-  const match = String(content).match(IMAGE_GEN_PATTERN);
-  return match?.[1]?.trim() || '';
-}
 
 function extractVideoPrompt(content = '') {
   const match = String(content).match(VIDEO_GEN_PATTERN);
@@ -396,7 +391,7 @@ function SearchingPlaceholder() {
   );
 }
 
-function GeneratedImageCard({ prompt, image }) {
+function GeneratedImageCard({ prompt, caption, image }) {
   const persistedImageUrl = typeof image?.url === 'string' ? image.url.trim() : '';
   const hasPersistedImage = Boolean(persistedImageUrl);
   const [status, setStatus] = useState(hasPersistedImage ? 'loading' : 'error');
@@ -468,7 +463,7 @@ function GeneratedImageCard({ prompt, image }) {
             key={imageUrl}
             ref={checkCachedImage}
             src={imageUrl}
-            alt=""
+            alt={caption}
             loading="lazy"
             onLoad={handleImgLoad}
             onError={handleImgError}
@@ -502,7 +497,7 @@ function GeneratedImageCard({ prompt, image }) {
       </div>
       <div className="generated-image-meta">
         <span className="generated-image-label">Generated image</span>
-        <p>{prompt}</p>
+        <p>{caption}</p>
         {status === 'ready' && blurred && (
           <button type="button" onClick={() => setBlurred(false)} className="generated-image-open">
             Click to reveal image
@@ -550,13 +545,13 @@ function GeneratedImageCard({ prompt, image }) {
             <div className="image-lightbox-body">
               <img
                 src={imageUrl}
-                alt={prompt}
+                alt={caption}
                 className="image-lightbox-img"
               />
             </div>
 
             <div className="image-lightbox-footer">
-              <p className="image-lightbox-prompt" title={prompt}>{prompt}</p>
+              <p className="image-lightbox-prompt" title={caption}>{caption}</p>
               <a
                 href={imageUrl}
                 download={`generated-${Date.now()}.jpg`}
@@ -765,6 +760,7 @@ function MessageBubble({ message, learningEnabled = false, precedingMessage, isL
   const usesCode = hasMarkdownCode(message.content);
   const mediaMessage = !isUser && (!usesCode || message.generatedMedia || /^\s*\[(?:IMAGE|VIDEO)_GEN[:\]]/i.test(message.content));
   const imagePrompt = mediaMessage ? extractImagePrompt(message.content) : '';
+  const imageCaption = message.generatedMedia?.generation?.caption || imagePromptCaption(imagePrompt);
   const videoPrompt = mediaMessage ? extractVideoPrompt(message.content) : '';
   const showThinking = !isUser && Boolean(message.thinkingContent);
   const searchingBubbleActive = !isUser && isLast && isSearching && message.content === '' && !showThinking;
@@ -796,10 +792,10 @@ function MessageBubble({ message, learningEnabled = false, precedingMessage, isL
     : '';
 
   const handleCopy = useCallback(() => {
-    navigator.clipboard.writeText(message.content);
+    navigator.clipboard.writeText(imagePrompt ? imageCaption : message.content);
     setCopied(true);
     setTimeout(() => setCopied(false), 2000);
-  }, [message.content]);
+  }, [imagePrompt, imageCaption, message.content]);
 
   const handleExport = useCallback(async (format) => {
     setExporting(true);
@@ -1028,6 +1024,7 @@ function MessageBubble({ message, learningEnabled = false, precedingMessage, isL
                   <GeneratedImageCard
                     key={message.generatedMedia?.images?.[0]?.url || 'missing-image'}
                     prompt={imagePrompt}
+                    caption={imageCaption}
                     image={message.generatedMedia?.images?.[0]}
                   />
                 )

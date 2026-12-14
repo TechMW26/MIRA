@@ -46,7 +46,7 @@ export function mergeOriginalImageRequest(original = '', refinement = '') {
 
 function buildSystemPrompt(routeHint, imageIntent = false) {
   const imageRules = imageIntent
-    ? `\nIMAGE REFINEMENT RULES:\n- Preserve every user-provided subject, exact count, identity, attribute, relationship, action, visible text and spelling, color, style, camera/composition detail, lighting detail, background detail, aspect ratio, exclusion, and negative constraint.\n- Refinement is additive only. Add compatible visual specificity, but never replace, summarize away, reinterpret, or contradict a supplied detail.\n- If details conflict, retain the user's wording instead of guessing.\n- Do not add people, objects, text, or sensitive content that the user did not request.`
+    ? `\nIMAGE REFINEMENT RULES:\n- Preserve every user-provided subject, exact count, identity, attribute, relationship, action, visible text and spelling, color, style, camera/composition detail, lighting detail, background detail, aspect ratio, exclusion, and negative constraint.\n- Clarify only what the requester supplied. Add new scene elements, physical attributes, actions, settings or stylistic choices only when the requester explicitly delegates those decisions.\n- If details conflict, retain the user's wording instead of guessing.\n- Do not add people, objects, text, or sensitive content that the user did not request.`
     : '';
 
   return `You are a prompt pre-processor for an AI assistant. Decide ONE action for the user's request and reply ONLY as compact JSON.
