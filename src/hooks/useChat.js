@@ -6,6 +6,7 @@ import { TaskDeclinedError } from '../services/taskResultQuality.js';
 import { buildMiraVoiceAccountContext } from '../config/miraPersonality.js';
 import { orderMessages } from '../services/messageOrder.js';
 import { selectTurnContext, TURN_CONTEXT_RULE } from '../services/turnContext.js';
+import { finishPromotionalCopy, promotionalBrief } from '../services/promotionalCopy.js';
 import {
   installGenerationExitCancellation,
   sendChatMessage,
@@ -956,7 +957,7 @@ export default function useChat() {
   }, [activeProjectId, user?.uid]);
 
   const flushStreamingContent = useCallback((value) => {
-    if (abortRef.current) return;
+    if (abortRef.current || activeResponseRef.current?.holdPromotionalDraft) return;
     const visibleValue = humanizeAssistantText(value);
     pendingStreamRef.current = visibleValue;
     if (activeResponseRef.current) {
@@ -1693,6 +1694,10 @@ export default function useChat() {
           if (user?.uid && !activeProjectId) await updateConversation(user.uid, convId, { learningVisibility: 'excluded' });
         };
         const modelContextHistory = priorResearch?.history || selectTurnContext(content, historySource);
+        const copyBrief = !options.voice && !requestedDocumentFormat && !options.webPage && !options.promptContent
+          && !attachments.length && !pendingQuestion && !priorResearch && !wantsImageGeneration && !wantsVideoGeneration
+          && !desktopWorkspaceRequest.active && !isWorkplaceChat(convId)
+          ? promotionalBrief(content, modelContextHistory, { conversationId: convId, userId: messageAuthor.uid }) : null;
         const history = buildModelHistory(modelContextHistory, promptInterpretation, { isGreeting: directConversation });
         // The authenticated UI supplies the account scope; model tool arguments
         // can never select another user's reminders. Event text is reference data.
@@ -1846,6 +1851,7 @@ export default function useChat() {
 
         activeResponseRef.current = {
           runId,
+          holdPromotionalDraft: Boolean(copyBrief),
           uid: user.uid,
           timestamp: assistantTimestamp,
           author: messageAuthor,
@@ -3769,6 +3775,13 @@ export default function useChat() {
             fullText = polishAssistantAnswer(fullText, {
               grounded: Boolean(groundingSearchData),
             });
+            if (copyBrief && !requestFailed && !requestAborted && !clarificationForMessage) {
+              fullText = await finishPromotionalCopy(fullText, copyBrief, () =>
+                sendChatMessage([{ role: 'user', content }], undefined, [], {
+                  tools: [], think: false, systemPrompt: 'Write the requested promotional copy using only the user’s supplied subject and creative direction. Omit all numerical claims and unverifiable specifications. Return only publishable copy.',
+                }));
+              if (!isCurrentRun()) return;
+            }
             if (priorResearch) {
               const sources = [...(groundingSearchData?.results || []), ...(mediaForMessage?.articles || []), ...priorResearch.sources];
               fullText = appendDefinitionSources(fullText, sources.map(source => ({ ...source, url: researchSourceUrl(source?.url) })), { showReferences: true });
