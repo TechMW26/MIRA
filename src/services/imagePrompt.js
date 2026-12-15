@@ -123,51 +123,67 @@ function headingText(line) {
     .replace(/^\p{Extended_Pictographic}[\uFE0F\s]*/u, '').trim();
 }
 
-// A caption or hashtag list belongs to the published post, not the picture.
-// Prefer explicitly labeled art direction in social copy returned by chat.
-function visualExcerpt(text, socialPost = false) {
-  const detail = /^(?:composition|lighting|palette|background|foreground|on[- ]image (?:text|copy)|text overlay)(?:\s*[:–—]\s*|\s*$)/i;
+const ART_COPY_HEADING = /^(?:(?:optional|suggested|proposed)\s+)?(?:on[- ]image (?:text|copy|headline)|(?:text|copy) overlay|overlay (?:text|copy)|headline|tagline|slogan|lettering)(?:\s*[:–—]\s*|\s*$)/i;
+
+// Markdown hard breaks can be flattened to spaces in a restored post. Split
+// adjacent labeled fields before deciding which text is a scene or an overlay.
+function briefLines(text) {
+  return text.split(/\n|[ \t]+(?=\*{0,2}(?:(?:suggested|recommended|proposed) (?:scene|shot|visual|image|photo)(?: (?:idea|direction))?|(?:on[- ]image (?:text|copy)|text overlay|overlay text|headline|tagline))\s*[:–—])/i);
+}
+
+function proposedCopyChoice(text) {
+  const copy = /\b(?:on[- ]image (?:text|copy)|overlay|lettering|headline|tagline|slogan|text)\b/i;
+  if (!copy.test(text)) return '';
+  // Providing new literal wording authorizes that wording, not a different
+  // headline previously suggested by the assistant.
+  if (/\b(?:text|copy|overlay|headline|tagline|slogan|lettering)\s*(?:(?:must|should|will|to)\s+)?(?:(?:read|say|be|reads|says)\s*)?[:=]?\s*["“‘]/i.test(text)) return 'omit';
+  if (/\b(?:no|without|omit|skip|remove|exclude|don't|do not)\s+(?:(?:use|add|include|the|any|suggested|proposed|original|visible|on[- ]image)\s+){0,5}(?:text|copy|overlay|lettering|headline|tagline|slogan)\b/i.test(text)) return 'omit';
+  return /\b(?:use|include|keep|retain|add|show|with)\s+(?:(?:the|its|that|your|same|original|exact|suggested|proposed|planned|on[- ]image|text)\s+){0,5}(?:headline|tagline|slogan|lettering|overlay|text|copy)\b/i.test(text) ? 'include' : '';
+}
+
+// A caption or hashtag list belongs to the published post. Proposed lettering
+// is a separate optional field, activated by a user's own instructions.
+function visualExcerpt(text, socialPost = false, includeCopy = false) {
+  const detail = /^(?:composition|lighting|palette|background|foreground)(?:\s*[:–—]\s*|\s*$)/i;
   const social = /^(?:caption|hashtags?|cta|call to action|posting time|engagement|one note|note|want|would you|let me know)(?:\s|[:–—]|$)/i;
-  const lines = text.split('\n');
+  const lines = briefLines(text);
   const visualIndex = lines.findIndex(line => VISUAL_HEADING.test(headingText(line)));
-  const hasVisual = visualIndex >= 0;
-  // Preserve prose preceding visual subheadings in an ordinary scene brief.
-  if (!socialPost && !lines.some(line => social.test(headingText(line))) && visualIndex > 0) return text;
-  if (!hasVisual) {
-    // Without an identifiable art section, promotional prose cannot supply
-    // product or label facts. The caller still has the user's own subject.
-    if (socialPost || lines.some(line => social.test(headingText(line)))) return '';
-    return text;
-  }
+  const hasCopy = lines.some(line => ART_COPY_HEADING.test(headingText(line)));
+  const marketing = socialPost || lines.some(line => social.test(headingText(line)));
+  if (visualIndex < 0 && !hasCopy) return marketing ? '' : text;
+  if (!marketing && !hasCopy && visualIndex > 0) return text;
   const visual = [];
-  let collecting = false;
+  const copy = [];
+  let destination = !marketing && (hasCopy || visualIndex > 0) ? visual : null;
   let hasBody = false;
   for (const line of lines) {
     const label = headingText(line);
-    const match = VISUAL_HEADING.exec(label) || detail.exec(label);
+    const copyHeading = ART_COPY_HEADING.exec(label);
+    const match = copyHeading || VISUAL_HEADING.exec(label) || detail.exec(label);
     if (match) {
-      collecting = true;
+      destination = copyHeading ? (includeCopy ? copy : null) : visual;
       const body = label.slice(match[0].length).trim();
       hasBody = Boolean(body);
-      if (body) visual.push(detail.test(label) ? label : body);
+      if (body && destination) destination.push(detail.test(label) ? label : body);
     } else if (social.test(label) || /^\s*(?:#{1,6}\s+|\*\*[^*]+:\*\*|[-*_]{3,}\s*$)/.test(line) || (!label && hasBody)) {
-      collecting = false;
-    } else if (collecting && label) {
-      visual.push(line.trim());
+      destination = null;
+    } else if (destination && label) {
+      destination.push(line.trim());
       hasBody = true;
     }
   }
+  if (copy.length) visual.push('User-approved on-image wording: ' + copy.join('\n'));
   return visual.join('\n').trim();
 }
 
 // A campaign can place one shared image after all its caption options. A
 // heading inside a different numbered option belongs exclusively to it.
-function sharedSocialDirection(reply) {
-  const lines = reply.split('\n');
+function sharedSocialDirection(reply, includeCopy) {
+  const lines = briefLines(reply);
   const footer = lines.findLastIndex(line => /^(?:(?:suggested|recommended)\s+)?hashtags?\b|^(?:shared|overall)\s+(?:visual|photo|image)\b/i.test(headingText(line)));
   if (footer < 0) return '';
   const tail = lines.slice(footer);
-  return tail.filter(line => VISUAL_HEADING.test(headingText(line))).length === 1 ? visualExcerpt(tail.join('\n'), true) : '';
+  return tail.filter(line => VISUAL_HEADING.test(headingText(line))).length === 1 ? visualExcerpt(tail.join('\n'), true, includeCopy) : '';
 }
 
 export function resolveImageBrief(userText = '', history = []) {
@@ -212,7 +228,7 @@ export function resolveImageBrief(userText = '', history = []) {
     const combined = [ask, reply].join('\n');
     const matchesName = namesSubject(combined, name);
     const numberedIdeas = item && /(?:^|\n)\s*(?:#{1,6}\s*|\*\*)?(?:(?:option|idea|post|day)\s+)?\d+[.)–—:-]/i.test(reply);
-    const labeledVisual = reply.split('\n').some(line => VISUAL_HEADING.test(headingText(line)));
+    const labeledVisual = briefLines(reply).some(line => VISUAL_HEADING.test(headingText(line)));
     const visualPlan = ((ARTWORK_BRIEF.test(combined) || PLAN.test(combined)) && (VISUAL_DETAIL.test(combined) || labeledVisual)) || numberedIdeas;
     const product = ask.match(/\b(?:post|poster|banner|flyer|artwork|image)\s+(?:for|of|about|featuring|showing)\s+(.+?)(?:[.!?]\s*$|$)/i)?.[1]?.trim();
     const concreteProduct = product && !/^(?:it|this|that|those|these|(?:our|my|the|a) (?:brand|product|idea|campaign|company|client))[.!?\s]*$/i.test(product);
@@ -232,9 +248,10 @@ export function resolveImageBrief(userText = '', history = []) {
     const socialCopy = PLAN.test(ask) && !VISUAL_DETAIL.test(ask);
     // A post may offer several caption choices and one shared photo idea
     // after them. When any idea was requested, a labeled visual is sufficient.
-    let selection = visualPlan ? visualExcerpt(section, socialCopy) : '';
-    if (!selection && socialCopy && section !== reply) selection = sharedSocialDirection(reply);
-    selection ||= product || name || (socialCopy ? '' : section);
+    const includeCopy = [userText, ...[...requirements].reverse(), ask].map(proposedCopyChoice).find(Boolean) === 'include';
+    let selection = visualPlan ? visualExcerpt(section, socialCopy, includeCopy) : '';
+    if (!selection && socialCopy && section !== reply) selection = sharedSocialDirection(reply, includeCopy);
+    selection ||= product || name || (socialCopy ? '' : visualExcerpt(section, false, includeCopy));
     const userDetail = ask && !ACKNOWLEDGMENT.test(ask) && !BARE_IMAGE_REQUEST.test(ask) ? selectedPlanText(ask, name, item) : '';
     // An ordinary named request is grounded by a matching artwork brief.
     // A dependent turn can carry modifiers but cannot identify a lost subject.

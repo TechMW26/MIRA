@@ -31,7 +31,7 @@ test('refines the visual idea in an Instagram plan and keeps social copy outside
   assert.ok(result.prompt.includes(visual));
   assert.ok(result.prompt.includes(original));
   assert.ok(result.prompt.includes(request));
-  assert.ok(result.prompt.includes('only when the brief explicitly requests lettering'));
+  assert.ok(result.prompt.includes('only when the user explicitly requests lettering'));
   assert.equal(result.caption, visual);
   assert.ok(extractImagePrompt(result.content).includes(visual));
   for (const value of [result.prompt, result.content, payload.messages[0].content]) {
@@ -77,6 +77,30 @@ test('a shared image idea after numbered caption options is available when the u
   const fallback = await prepare(request, [plan[0], { role: 'assistant', content: translated }], async () => ({ result: '{}' }));
   assert.equal(fallback.caption, 'a cooffe candle');
   assert.doesNotMatch(fallback.prompt, /savourer|douceur/);
+});
+
+test('separates the live post’s unrequested overlay from its selected visual, preserving user-endorsed wording', async () => {
+  const scene = 'An amber glass candle lit on a wooden desk beside a ceramic mug and a closed notebook, soft morning window light, steam curling upward, warm brown tones with a faint glow around the wick.';
+  const overlay = 'COFFEE BREAK, hand-poured candle';
+  for (const separator of [' ', '\n', '\n\n']) {
+    const reply = `Caption\nPoured by hand in small batches. Slow, even burn.\n\nOn-image text: ${overlay}${separator}Suggested scene: ${scene}\n\nHashtags: #handpouredcandle #smallbatchcandles`;
+    const history = [plan[0], { role: 'assistant', content: reply }];
+    const result = await prepare(request, history, async args => {
+      assert.ok(args.messages[0].content.includes(scene));
+      assert.doesNotMatch(args.messages[0].content, /COFFEE BREAK|hand-poured|small batches|#handpouredcandle/);
+      return { result: '{}' };
+    });
+    assert.equal(result.caption, scene);
+    assert.ok(result.prompt.includes(scene));
+    assert.doesNotMatch(result.prompt, /COFFEE BREAK|hand-poured|small batches|#handpouredcandle/);
+    const accepted = await prepare(request + ' Include the suggested on-image text.', history, async () => ({ result: '{}' }));
+    assert.ok(accepted.prompt.includes('User-approved on-image wording: ' + overlay));
+    const denied = await prepare(request + ' Do not include the suggested on-image text.', history, async () => ({ result: '{}' }));
+    assert.doesNotMatch(denied.prompt, /COFFEE BREAK/);
+    const replacement = await prepare(request + ' Include the on-image text "[OPEN]".', history, async () => ({ result: '{}' }));
+    assert.ok(replacement.prompt.includes('[OPEN]'));
+    assert.doesNotMatch(replacement.prompt, /COFFEE BREAK/);
+  }
 });
 
 test('a named, misspelled deliverable recovers its visual direction across unrelated turns', async () => {

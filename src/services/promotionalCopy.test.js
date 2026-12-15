@@ -5,9 +5,9 @@ import { promotionalBrief, groundPromotionalCopy, finishPromotionalCopy } from '
 const request = 'create a scented candle instagram post for a cooffe candle';
 const option = 'For the person who says "I\'m not human until coffee." Our coffee candle is the gift version: roasted coffee aroma, 40+ hours of burn, and zero coffee-breath. 🎁☕ [Product name], in the shop now.';
 
-test('keeps the caption and CTA while omitting a made-up burn-time clause', () => {
+test('keeps the caption while removing invented burn time and availability', () => {
   const brief = promotionalBrief(request, [{role:'assistant',content:'Product brief: 40+ hours of burn.'}]);
-  assert.equal(groundPromotionalCopy(option, brief), option.replace(' 40+ hours of burn,', ''));
+  assert.equal(groundPromotionalCopy(option, brief), option.replace(' 40+ hours of burn,', '').replace(', in the shop now', ''));
 });
 
 test('new ad copy can use confirmed price, warranty and quantified limits from its own user brief', () => {
@@ -65,4 +65,43 @@ test('a claim-only draft gets at most one revision and always yields a usable re
   for (const retry of [async () => '80 hours of burn.', async () => { throw new Error('offline'); }]) {
     assert.match(await finishPromotionalCopy('40+ hours of burn.', brief, retry), /confirmed product detail/);
   }
+});
+
+test('D5 copy loses invented scent, process and performance details, including artwork text and hashtags', () => {
+  const opening = "☕🕯️ It's 4 p.m. and the inbox keeps going. You don't need another cup, you need this: a candle that fills the room with warm roasted coffee";
+  const creative = 'Light it, breathe out, and let the day smell like the good part of a Sunday morning.';
+  const cta = '👉 Tap the link in bio to make your desk smell like your favourite café.';
+  const scene = 'Suggested scene: An amber glass candle lit on a wooden desk beside a ceramic mug and a closed notebook, soft morning window light, steam curling upward, warm brown tones with a faint glow around the wick.';
+  const draft = [opening + ', dark cocoa sweetness and a whisper of vanilla. ' + creative,
+    'Poured by hand in small batches. Slow, even burn. Zero coffee jitters, all the feels.',
+    cta, 'On-image text: COFFEE BREAK, hand-poured candle ' + scene,
+    'Hashtags: #coffeecandle #scentedcandle #homefragrance #coffeeshopvibes #cozyhome #handpouredcandle #smallbatchcandles #candlesofinstagram #cosycorner #giftforcoffeelovers'].join('\n\n');
+  assert.equal(groundPromotionalCopy(draft, promotionalBrief(request)), [
+    opening + '. ' + creative, 'Zero coffee jitters, all the feels.', cta,
+    'On-image text: COFFEE BREAK ' + scene,
+    'Hashtags: #coffeecandle #scentedcandle #homefragrance #coffeeshopvibes #cozyhome #candlesofinstagram #cosycorner #giftforcoffeelovers'].join('\n\n'));
+  const productBrief = [{role:'user',content:'Our coffee candle is hand-poured in small batches. Scent notes: coffee, dark cocoa and vanilla. It burns slowly and evenly.'}];
+  assert.equal(groundPromotionalCopy(draft, promotionalBrief(request,productBrief)), draft);
+  assert.equal(groundPromotionalCopy(draft, promotionalBrief(request,[{...productBrief[0],role:'assistant'}])), groundPromotionalCopy(draft,promotionalBrief(request)));
+});
+
+test('applies the same evidence rules to a different product and preserves a creative scene', () => {
+  const goal = 'Write an Instagram caption for our Kite tote.';
+  const prose = 'Meet the Kite tote. Made from organic cotton. Hand-stitched in small batches. GOTS-certified. Waterproof. Available now.';
+  const scene = 'Suggested scene: A hand-stitched blanket on the grass beside a tote and a steaming coffee.';
+  const draft = prose + '\n\n' + scene;
+  assert.equal(groundPromotionalCopy(draft,promotionalBrief(goal)), 'Meet the Kite tote.\n\n' + scene);
+  const history = [{role:'user',content:'Our Kite tote is made with organic cotton. It is stitched by hand in small batches. It is GOTS certified and waterproof. It is in stock.'}];
+  assert.equal(groundPromotionalCopy(draft,promotionalBrief(goal,history)), draft);
+  assert.equal(groundPromotionalCopy('Afternoon sun fills the room with light.', promotionalBrief(goal)), 'Afternoon sun fills the room with light.');
+});
+
+test('a failed second provider draft cannot reintroduce qualitative claims', async () => {
+  let attempts = 0;
+  const answer = await finishPromotionalCopy('Poured by hand in small batches. Slow, even burn.',promotionalBrief(request),async () => {
+    attempts++;
+    return 'Hand-poured. In stock.\nHashtags: #smallbatchcandles';
+  });
+  assert.equal(attempts,1);
+  assert.match(answer,/confirmed product detail/);
 });

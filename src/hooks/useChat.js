@@ -2639,7 +2639,9 @@ export default function useChat() {
                   ? { uid: user.uid, conversationId: convId, query: content } : undefined,
                 think: shouldThink,
                 tools: responseModelTools,
-                systemPrompt: comparison ? comparisonGuidance : priorResearch ? researchAnswerGuidance : definitionGuidance,
+                systemPrompt: comparison ? comparisonGuidance : priorResearch ? researchAnswerGuidance : copyBrief
+                  ? 'Write fresh promotional copy using only product facts supplied by the user. Keep imaginative detail in the scene and voice. Attribute scent notes, materials, manufacture, certifications, availability and performance to the product only when the brief supplies them. This applies to the caption, artwork text and hashtags.'
+                  : definitionGuidance,
                 voice: Boolean(options.voice),
                 onThinking: (accumulated) => {
                   if (!isCurrentRun()) return;

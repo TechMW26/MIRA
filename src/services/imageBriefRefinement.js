@@ -92,7 +92,7 @@ export async function prepareContextualImageGeneration(options, { complete = run
     `Visual brief: ${visualMaterial}`,
     userRequirements.length && `Earlier user requirements: ${JSON.stringify(userRequirements)}`,
     `Current user request: ${JSON.stringify(userText)}. Apply its changes over earlier details.`,
-    'Keep the requested subjects, counts, relationships and exclusions. Include visible wording only when the brief explicitly requests lettering on the artwork. Add no unsolicited headline, brand, product claim, specification, or label text. Social captions and hashtags belong outside the image.',
+    'Keep the requested subjects, counts, relationships and exclusions. Include visible wording only when the user explicitly requests lettering on the artwork or endorses a proposed overlay. Add no unsolicited headline, brand, product claim, specification, or label text. Social captions and hashtags belong outside the image.',
   ].filter(Boolean).join('\n\n');
   return { ...prepared, caption: referencedImageCaption(userText, visualMaterial) || prepared.caption, prompt };
 }

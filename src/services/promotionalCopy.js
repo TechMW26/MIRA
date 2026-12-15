@@ -26,8 +26,72 @@ const UNITS = [
 const MONEY = new Set(['usd','eur','gbp','inr']);
 const TIME = new Set(['hour','minute','day','year','month']);
 
+// Textual claims carry their own evidence keys. A suggested scene can depict
+// props and light without asserting how the promoted product was manufactured.
+const FACTUAL_PROPERTIES = [
+  ['small-batch', /\bsmall[- ]?batch(?:es)?/i],
+  ['handmade', /\b(?:hand[- ]?(?:made|crafted)|(?:made|crafted) by hand)\b/i],
+  ['vegan', /\bvegan/i], ['cruelty-free', /\bcruelty[- ]?free/i],
+  ['compostable', /\bcompostable/i], ['biodegradable', /\bbiodegradable/i],
+  ['leakproof', /\bleak[- ]?proof/i], ['waterproof', /\bwater[- ]?proof/i],
+  ['water-resistant', /\bwater[- ]?resistant/i], ['scratch-resistant', /\bscratch[- ]?resistant/i],
+  ['dishwasher-safe', /\bdishwasher[- ]?safe/i], ['hypoallergenic', /\bhypoallergenic/i],
+  ['lab-tested', /\b(?:lab(?:oratory)?[- ]tested|tested in (?:an? |the )?lab)\b/i],
+  ['stock', /\b(?:in[- ]stock|(?:available|in (?:our|the) shop) now|ready to ship)\b/i],
+  ['limited-stock', /\b(?:limited stock|while (?:stocks?|supplies) last|selling out)\b/i],
+];
+
+function qualitativeFacts(text) {
+  const facts = FACTUAL_PROPERTIES.filter(([, pattern]) => pattern.test(text)).map(([key]) => key);
+  for (const match of text.matchAll(/\b(?:hand[- ]?(poured|stitched|woven|sewn|rolled|assembled|finished|painted)|(poured|stitched|woven|sewn|rolled|assembled|finished|painted) by hand)/gi)) {
+    facts.push('hand-' + (match[1] || match[2]).toLowerCase());
+  }
+  for (const match of text.matchAll(/\b(slow|even|clean|smokeless|long)[-, ]+(?:(slow|even|clean|smokeless|long)[-, ]+)?burn(?:ing|s)?\b/gi)) {
+    facts.push(...match.slice(1).filter(Boolean).map(word => 'burn-' + word.toLowerCase()));
+  }
+  for (const match of text.matchAll(/\bburns? (slowly|evenly|cleanly)(?: and (slowly|evenly|cleanly))?\b/gi)) {
+    facts.push(...match.slice(1).filter(Boolean).map(word => 'burn-' + word.toLowerCase().slice(0, -2)));
+  }
+  for (const match of text.matchAll(/\b(?:(?:made|crafted|woven|built|formulated|blended|infused) (?:entirely )?(?:from|with|of)|formulated using|contains) (?:a |an |the )?([^,.!?;:\n]{2,65}?)\s*(?=,|[.!?;:]|$| and (?:is|has|comes|offers))/gi)) {
+    facts.push('material-' + match[1].trim().toLowerCase().replace(/[- ]+/g, ' '));
+  }
+  for (const match of text.matchAll(/\b(?:[Mm]ade|[Mm]anufactured|[Aa]ssembled|[Pp]roduced|[Gg]rown) in ([\p{Lu}][\p{L}'’-]*(?: +[\p{Lu}][\p{L}'’-]*){0,3})/gu)) {
+    facts.push('origin-' + match[1].toLowerCase());
+  }
+  for (const match of text.matchAll(/\b(bpa|paraben|fragrance|sulfate|gluten|latex|phthalate|plastic|toxin)[- ]?free/gi)) {
+    facts.push('free-' + match[1].toLowerCase());
+  }
+  for (const match of text.matchAll(/\b(FSC|GOTS|USDA[- ]organic|fair[- ]trade|OEKO[- ]TEX)(?:[- ]certified)?\b|\bcertified[- ](organic|fair[- ]trade|vegan)\b/gi)) {
+    facts.push('certification-' + (match[1] || match[2]).toLowerCase().replace(/[- ]/g, ''));
+  }
+  return facts;
+}
+
+const SCENT_LIST = /\b(?:fills? (?:the|your|a) (?:room|home|space) with|(?:scent|fragrance|aroma|flavou?r) (?:notes? )?of|(?:scent|fragrance|tasting|flavou?r) notes?\s*:|(?:top |base |middle )?notes? of)\s+([^.!?;\n]+)/i;
+const SCENT_FILLER = /\b(?:a|an|the|of|and|with|touch|whisper|hint|sweetness|notes?|warm|fresh|freshly|dark|rich|soft|roasted|subtle|light|gentle|delicate)\b/gi;
+
+function scentWords(value) {
+  // Collapsing repeated letters tolerates minor spelling differences in a name.
+  return (value.toLowerCase().replace(SCENT_FILLER, ' ').match(/[\p{L}\p{N}]+/gu) || []).map(word => word.replace(/(.)\1+/gu, '$1'));
+}
+
+function groundScentList(sentence, supported) {
+  const list = SCENT_LIST.exec(sentence);
+  if (!list) return sentence;
+  const entries = list[1].split(/,\s*(?:and\s+)?|\s+and\s+/iu);
+  if (/^fills? /i.test(list[0]) && !/\b(?:scent|aroma|fragrance|sweetness|notes?)\b/i.test(list[1])
+      && !scentWords(list[1]).some(word => supported.has(word))) return sentence;
+  const allowed = entries.filter(entry => {
+    const words = scentWords(entry);
+    return words.length && words.every(word => supported.has(word));
+  });
+  if (allowed.length === entries.length) return sentence;
+  if (!allowed.length) return '';
+  return sentence.replace(list[0], () => list[0].slice(0, -list[1].length) + allowed.join(' and '));
+}
+
 function productFacts(clause) {
-  const facts = [];
+  const facts = qualitativeFacts(clause);
   for (const match of clause.matchAll(MEASURE)) {
     const unit = UNITS.find(([, pattern]) => pattern.test(match[0]))?.[0];
     const quantity = match[0].match(/\d[\d,]*(?:\.\d+)?/)[0].replaceAll(',', '');
@@ -58,6 +122,7 @@ export function promotionalBrief(request, history = [], { conversationId, userId
   if (typeof request !== 'string' || !AUTHOR.test(request.trim()) || !COPY.test(request) || EXISTING.test(request)) return null;
   const namedSubject = SUBJECT.exec(request)?.[1].toLowerCase().split(/\s+(?:with|in|that|and|using|including|mentioning|but|without|to)\s+/u)[0].trim();
   const subject = /^(?:it|this|that|the product|instagram|our product)$/i.test(namedSubject) ? '' : namedSubject;
+  const namesSubject = text => subject && text.toLowerCase().replace(/(.)\1+/gu, '$1').includes(subject.replace(/(.)\1+/gu, '$1'));
   const sources = [request];
   const users = history.filter(turn => turn.role === 'user' && typeof turn.content === 'string'
     && (!conversationId || !turn.conversationId || turn.conversationId === conversationId)
@@ -65,24 +130,28 @@ export function promotionalBrief(request, history = [], { conversationId, userId
     && !turn.privateTalio && !turn.talioSealed && !turn.workspaceHistory && !turn.webPage && !turn.promptContent && !turn.attachments?.length);
   if (subject) {
     for (const turn of users) {
-      if (turn.content.toLowerCase().includes(subject)) sources.push(turn.content);
+      if (namesSubject(turn.content)) sources.push(turn.content);
     }
   } else if (users.length) {
     // A caption with an implicit subject can use the immediately preceding brief.
     sources.push(users.at(-1).content);
   }
   const supported = new Set();
+  const scent = new Set(scentWords(subject || ''));
   for (const source of sources) {
     let relevant = source === request || !subject;
     for (const sentence of source.split(/(?<=[.!?])\s+|\n+|;\s*|\s+(?:whereas|but)\s+/iu)) {
-      if (subject && sentence.toLowerCase().includes(subject)) relevant = true;
-      else if (source !== request && subject && !/^\s*(?:it|its|price|cost|battery|burn time|warranty|capacity|weight|volume|ours)\b/i.test(sentence)) relevant = false;
+      if (namesSubject(sentence)) relevant = true;
+      else if (source !== request && subject && !/^\s*(?:it|its|price|cost|battery|burn time|warranty|capacity|weight|volume|ours|scent|notes|made|hand|poured|certified|manufactured|contains)\b/i.test(sentence)) relevant = false;
       if (!relevant || UNCERTAIN.test(sentence) || sentence.trimEnd().endsWith('?')) continue;
-      const supplied = sentence.replace(/“[^”]*”|"[^"]*"|`[^`]*`/gu, ' ');
+      const supplied = sentence.replace(/“[^”]*”|"[^"]*"|`[^`]*`/gu, ' ')
+        .split(/\b(?:suggested scene|visual direction|background|scene)\s*:|\b(?:beside|next to|alongside)\b/iu, 1)[0];
+      const notes = SCENT_LIST.exec(supplied)?.[1];
+      if (notes) for (const word of scentWords(notes)) scent.add(word);
       for (const fact of productFacts(supplied)) supported.add(fact);
     }
   }
-  return { supported };
+  return { supported, scent };
 }
 
 function groundSentence(sentence, supported) {
@@ -101,18 +170,27 @@ function groundSentence(sentence, supported) {
   }
   // If a condition spans a connector, remove the complete sentence rather
   // than leave behind an unsupported number detached from its attribution.
-  if (!removed || unsupported(kept)) return '';
+  if (!removed || unsupported(kept) || /^\s*(?:slow|even|clean|smokeless|long)\s*$/i.test(kept)) return '';
   if (kept && /[.!?]$/.test(sentence) && !/[.!?]$/.test(kept)) kept += sentence.at(-1);
   return kept;
 }
 
 export function groundPromotionalCopy(answer, brief) {
-  if (!brief || !answer || !/\d/.test(answer)) return answer;
+  if (!brief || !answer) return answer;
   const grounded = answer.split('\n').map(line => {
-    const revised = line.split(/(?<=[.!?])(?=\s)/u).map(sentence => groundSentence(sentence, brief.supported)).join('');
-    return revised === line ? line : revised.trimEnd();
+    const scene = /\b(?:suggested scene|visual (?:scene|direction)|scene direction)\s*:/i.exec(line);
+    const draft = scene ? line.slice(0, scene.index) : line;
+    const tags = draft.replace(/#[\p{L}\p{N}_-]+/gu, tag =>
+      qualitativeFacts(tag.slice(1)).some(fact => !brief.supported.has(fact)) ? '' : tag);
+    const revised = tags.split(/(?<=[.!?])(?=\s)/u)
+      .map(sentence => groundSentence(groundScentList(sentence, brief.scent), brief.supported)).join('');
+    if (revised === draft) return line;
+    const clean = line.match(/^\s*/u)[0] + revised.trim().replace(/(#\S+) {2,}(?=#)/gu, '$1 ');
+    return scene ? (clean ? clean + ' ' : '') + line.slice(scene.index) : clean;
   }).join('\n');
-  return grounded === answer ? answer : grounded.replace(/\n{3,}/g, '\n\n').trim();
+  if (grounded === answer) return answer;
+  const substantive = grounded.replace(/^\s*(?:hashtags?|caption|on-image text)\s*:?\s*$/gimu, '').trim();
+  return substantive ? grounded.replace(/\n{3,}/g, '\n\n').trim() : '';
 }
 
 export async function finishPromotionalCopy(answer, brief, regenerate) {
