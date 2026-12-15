@@ -62,3 +62,24 @@ test('reports generation and storage failures separately without copying raw pro
     await assert.rejects(persistGeneratedImageAsset(request), err => expected.test(err.message) && !err.message.includes('private diagnostic'));
   }
 });
+
+test('output dimensions follow the current brief and preserve reference framing by default', async t => {
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', async (_, options) => {
+    const { width, height } = JSON.parse(options.body);
+    calls.push([width, height]);
+    return Response.json({ image: { url: 'https://example.org/candle.jpg' } });
+  });
+  const source = { ...request, sizeContext: 'Compose the poster in 4:5.' };
+  for (const [input, expected] of [
+    [{ sizeRequest: 'Generate the poster.' }, [1024, 1280]],
+    [{ sizeRequest: 'Make a 16:9 version.' }, [1536, 864]],
+    [{ sizeRequest: 'Render it at 1536×864 pixels.' }, [1536, 864]],
+    [{ sizeRequest: 'Use large type reading "16:9"' }, [1024, 1280]],
+    [{ sizeRequest: 'Cool the lighting.', referenceImage: 'https://example.org/candle.jpg' }, [undefined, undefined]],
+    [{ sizeRequest: 'Make it an Instagram story.', referenceImage: 'https://example.org/candle.jpg' }, [864, 1536]],
+  ]) {
+    await persistGeneratedImageAsset({ ...source, ...input });
+    assert.deepEqual(calls.at(-1), expected);
+  }
+});

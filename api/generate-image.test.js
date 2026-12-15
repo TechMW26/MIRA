@@ -189,29 +189,59 @@ test('cancelling a generation stops provider retries', async (t) => {
   assert.equal(upstream.mock.callCount(), 1);
 });
 
-for (const status of [401, 402]) {
-  test(`recovers from Pollinations ${status} with one gateway generation`, async (t) => {
+test('uses MAI-Image-2.7 first when both image services are configured', async (t) => {
+  const upstream = t.mock.method(globalThis, 'fetch', async () => Response.json({ data: [{ b64_json: PNG }] }));
+  const response = await generateImageResponse({ prompt: 'a flying elephant', gatewayToken: 'test-gateway-key' });
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('x-mira-image-provider'), 'vercel-ai-gateway');
+  assert.equal(response.headers.get('x-mira-image-mode'), 'generate');
+  assert.equal(response.headers.get('content-type'), 'image/png');
+  assert.deepEqual(Buffer.from(await response.arrayBuffer()), Buffer.from(PNG, 'base64'));
+  assert.equal(upstream.mock.callCount(), 1);
+  const [url, options] = upstream.mock.calls[0].arguments;
+  assert.equal(url, 'https://ai-gateway.vercel.sh/v1/images/generations');
+  const body = JSON.parse(options.body);
+  assert.equal(body.model, 'microsoft/mai-image-2.7');
+  assert.equal(body.prompt, 'a flying elephant');
+  assert.equal(body.size, '1024x1024');
+  assert.equal(response.headers.get('x-mira-image-model'), body.model);
+});
+
+for (const [status, type] of [[401, 'authentication_error'], [402, 'insufficient_funds']]) {
+  test(`uses the configured Pollinations service after an explicit gateway ${type} rejection`, async (t) => {
     const upstream = t.mock.method(globalThis, 'fetch', async (url) => {
-      if (new URL(url).hostname === 'gen.pollinations.ai') return new Response(null, { status });
+      if (new URL(url).hostname === 'ai-gateway.vercel.sh') return Response.json({ error: { type } }, { status });
       return Response.json({ data: [{ b64_json: PNG }] });
     });
-    const response = await generateImageResponse({ prompt: 'a flying elephant', gatewayToken: 'test-gateway-key' });
+    const referenceImage = 'https://blob.example/previous.png';
+    const response = await generateImageResponse({ prompt: 'make the sky blue', referenceImage, gatewayToken: 'test-gateway-key' });
     assert.equal(response.status, 200);
-    assert.equal(response.headers.get('x-mira-image-provider'), 'vercel-ai-gateway');
-    assert.equal(response.headers.get('x-mira-image-mode'), 'generate');
-    assert.equal(response.headers.get('content-type'), 'image/png');
-    assert.deepEqual(Buffer.from(await response.arrayBuffer()), Buffer.from(PNG, 'base64'));
+    assert.equal(response.headers.get('x-mira-image-provider'), 'pollinations');
+    assert.equal(response.headers.get('x-mira-image-model'), 'black-forest-labs/flux.2-max');
+    assert.equal(response.headers.get('x-mira-image-mode'), 'edit');
     assert.equal(upstream.mock.callCount(), 2);
-    const target = new URL(upstream.mock.calls[1].arguments[0]);
-    assert.equal(target.hostname, 'ai-gateway.vercel.sh');
-    assert.equal(target.pathname, '/v1/images/generations');
-    const body = JSON.parse(upstream.mock.calls[1].arguments[1].body);
-    assert.equal(body.model, 'bfl/flux-2-max');
-    assert.equal(body.prompt, 'a flying elephant');
-    assert.equal(body.size, '1024x1024');
-    assert.equal(response.headers.get('x-mira-image-model'), body.model);
+    assert.equal(JSON.parse(upstream.mock.calls[1].arguments[1].body).image, referenceImage);
   });
 }
+
+test('a gateway model entitlement rejection preserves the prompt and original reference on FLUX.2 Max', async (t) => {
+  const provider = t.mock.method(globalThis, 'fetch', async (url, { body }) => {
+    assert.equal(new URL(url).pathname, '/v1/images/edits');
+    if (JSON.parse(body).model === 'microsoft/mai-image-2.7') {
+      return Response.json({ error: {
+        type: 'no_providers_available', message: 'Free tier users do not have access to this model.',
+      } }, { status: 403 });
+    }
+    return Response.json({ data: [{ b64_json: PNG }] });
+  });
+  const referenceImage = 'https://blob.example/previous.png';
+  const response = await generateImageResponse({ prompt: 'change the sky', referenceImage, gatewayToken: 'test-gateway-key' });
+  assert.equal(response.headers.get('x-mira-image-model'), 'bfl/flux-2-max');
+  assert.equal(provider.mock.callCount(), 2);
+  const bodies = provider.mock.calls.map(call => JSON.parse(call.arguments[1].body));
+  assert.deepEqual(bodies[0].images, [{ image_url: referenceImage }]);
+  assert.deepEqual(bodies[1], { ...bodies[0], model: 'bfl/flux-2-max' });
+});
 
 test('edits the original reference through the gateway when Pollinations is unconfigured', async (t) => {
   delete process.env.POLLINATIONS_API_KEY;
@@ -226,13 +256,34 @@ test('edits the original reference through the gateway when Pollinations is unco
   const [url, options] = provider.mock.calls[0].arguments;
   assert.equal(new URL(url).pathname, '/v1/images/edits');
   const body = JSON.parse(options.body);
-  assert.equal(body.model, 'bfl/flux-2-max');
+  assert.equal(body.model, 'microsoft/mai-image-2.7');
   assert.equal(response.headers.get('x-mira-image-model'), body.model);
   assert.deepEqual(body.images, [{ image_url: referenceImage }]);
+  assert.equal(body.size, undefined);
 });
+
+for (const [width, height, expectedSize, editing] of [
+  [1920, 1080, '1920x1080', false],
+  [864, 1536, '864x1536', true],
+  [1280, 720, '1365x768', false],
+  [4096, 4096, '2048x2048', false],
+]) {
+  test(`requests provider-compatible dimensions for ${width}×${height} ${editing ? 'edits' : 'generations'}`, async (t) => {
+    const provider = t.mock.method(globalThis, 'fetch', async () => Response.json({ data: [{ b64_json: PNG }] }));
+    const response = await generateImageResponse({
+      width, height, prompt: 'a blue sphere', gatewayToken: 'test-gateway-key',
+      referenceImage: editing ? 'https://blob.example/previous.png' : '',
+    });
+    assert.equal(response.status, 200);
+    assert.equal(JSON.parse(provider.mock.calls[0].arguments[1].body).size, expectedSize);
+  });
+}
 
 for (const [status, code, expectedCode] of [
   [400, 'content_policy_violation', 'prompt_blocked'],
+  [402, 'content_filter', 'prompt_blocked'],
+  [402, 'quota_for_entity_exceeded', 'provider_balance_required'],
+  [403, 'no_providers_available', 'provider_request_failed'],
   [403, 'FORBIDDEN', 'provider_request_failed'],
   [429, 'RATE_LIMITED', 'provider_rate_limited'],
   [503, 'UNAVAILABLE', 'provider_request_failed'],
@@ -253,7 +304,6 @@ test('a dropped connection never submits a second image generation', async (t) =
 });
 
 test('a gateway safety refusal ends generation and suppresses upstream details', async (t) => {
-  delete process.env.POLLINATIONS_API_KEY;
   const provider = t.mock.method(globalThis, 'fetch', async () => Response.json({
     error: { code: 'content_policy_violation', message: 'private upstream details' },
   }, { status: 403 }));
@@ -262,6 +312,15 @@ test('a gateway safety refusal ends generation and suppresses upstream details',
   const payload = await response.json();
   assert.equal(payload.code, 'prompt_blocked');
   assert.doesNotMatch(payload.error, /private upstream/);
+  assert.equal(provider.mock.callCount(), 1);
+});
+
+test('a safety refusal in the gateway message overrides an apparent credential rejection', async (t) => {
+  const provider = t.mock.method(globalThis, 'fetch', async () => Response.json({
+    error: { type: 'authentication_error', message: 'Image blocked by the content filter.' },
+  }, { status: 401 }));
+  const response = await generateImageResponse({ prompt: 'a flying elephant', gatewayToken: 'test-gateway-key' });
+  assert.equal((await response.json()).code, 'prompt_blocked');
   assert.equal(provider.mock.callCount(), 1);
 });
 

@@ -95,7 +95,7 @@ import {
   humanizeAssistantText,
   polishAssistantAnswer,
 } from '../services/responseQuality';
-import { detectDocumentRequest, sanitizeDocumentContent } from '../utils/documentContent.js';
+import { detectDocumentRequest, getDocumentExportSource, recoverDocumentBody, sanitizeDocumentContent } from '../utils/documentContent.js';
 import { diagnosticLog, diagnosticWarn } from '../services/diagnostics.js';
 import { sendDesktopNotification } from '../services/desktopBridge.js';
 import {
@@ -108,9 +108,9 @@ import { buildSearchToolGuidance, decideRetrievalPolicy, declinesWebResearch, de
 import {
   extractImagePrompt,
   imagePromptCaption,
-  resolveImageSceneContext,
-  prepareImageGeneration,
+  resolveImageBrief,
 } from '../services/imagePrompt.js';
+import { prepareContextualImageGeneration } from '../services/imageBriefRefinement.js';
 import { generateImageReply } from '../services/generatedImage.js';
 import {
   buildAssistantIdentityResponse,
@@ -735,33 +735,6 @@ function formatAttachmentForPrompt(attachment, charLimit) {
 
 function buildAttachmentPrompt(attachments, charLimit) {
   return attachments.map((attachment) => formatAttachmentForPrompt(attachment, charLimit)).join('\n\n');
-}
-
-function isExportRefusal(text = '') {
-  const normalized = String(text || '').trim().toLowerCase();
-  if (!normalized) return false;
-
-  return (
-    /(?:^|[\s\n])(i\s+(?:cannot|can't|won't|am unable|'?m unable)|sorry[,\s]+(?:i\s+)?(?:cannot|can't|won't|am unable))/i.test(normalized)
-    && /\b(pdf|docx|pptx|downloadable|file|document)\b/i.test(normalized)
-  ) || (
-    /\b(cannot provide|can't provide|unable to provide|won't provide)\b/i.test(normalized)
-    && /\b(pdf|docx|pptx|downloadable|file|document)\b/i.test(normalized)
-  );
-}
-
-function getFallbackExportContent(history = []) {
-  for (let index = history.length - 1; index >= 0; index -= 1) {
-    const message = history[index];
-    if (message?.role !== 'assistant') continue;
-
-    const cleaned = sanitizeDocumentContent(message.content || '');
-    if (cleaned && cleaned.length > 80 && !isExportRefusal(cleaned)) {
-      return cleaned;
-    }
-  }
-
-  return '';
 }
 
 function cloneAttachmentsForResend(message) {
@@ -1586,7 +1559,9 @@ export default function useChat() {
         const directConversation = simpleGreeting || assistantIdentityQuestion || imageCapabilityQuestion;
         const requestedDocumentFormat = (wantsImageGeneration || wantsVideoGeneration)
           ? null
-          : detectDocumentRequest(routingGoal, textAttachments.length > 0);
+          : detectDocumentRequest(routingGoal, textAttachments.length > 0, historySource);
+        const documentSource = requestedDocumentFormat && !attachments.length && !options.webPage && !options.promptContent && !pendingQuestion
+          ? getDocumentExportSource(content, historySource) : '';
         const shouldThink = shouldUseModelThinking({
           complexity: engineResult.classification?.complexity,
           hasAttachments: attachments.length > 0,
@@ -1595,12 +1570,14 @@ export default function useChat() {
         let documentVisualImages = [];
         const previousImageContext = getPreviousGeneratedImageContext(historySource);
         const previousImagePrompt = previousImageContext?.prompt || '';
-        const imageSceneContext = wantsImageGeneration && !hasImages ? resolveImageSceneContext(content, historySource) : '';
+        const { sceneContext: imageSceneContext, userRequirements } = wantsImageGeneration && !hasImages
+          ? resolveImageBrief(content, historySource) : { sceneContext: '', userRequirements: [] };
         const previousImageReference = String(previousImageContext?.referenceImage || '').trim();
         const previousVideoPrompt = getLatestGeneratedVideoPrompt(historySource);
         const wantsImageRefinementFollowup = (
           !hasImages
           && !wantsVideoGeneration
+          && !requestedDocumentFormat
           && Boolean(previousImagePrompt)
           && Boolean(previousImageReference)
           && !isNonGenerationMediaRequest(content)
@@ -1609,6 +1586,7 @@ export default function useChat() {
         const wantsVideoRefinementFollowup = (
           !wantsVideoGeneration
           && !hasImages
+          && !requestedDocumentFormat
           && Boolean(previousVideoPrompt)
           && isVideoRefinementFollowup(content)
         );
@@ -1996,10 +1974,36 @@ export default function useChat() {
         const referenceImage = wantsImageRefinementFollowup ? previousImageReference : '';
         const imageScene = pendingQuestion?.imageSubject ? pendingQuestion.goal
           : wantsImageRefinementFollowup ? previousImagePrompt : imageSceneContext;
-        const deliverImage = (modelText, useModelDescription) => generateImageReply(
-          prepareImageGeneration({ modelText, userText: content, sceneContext: imageScene, referenceImage, useModelDescription }),
-          { userId: user.uid, conversationId: convId, messageId: assistantMsgId, referenceImage, signal: researchController.signal },
-        );
+        const deliverImage = async (modelText, useModelDescription) => {
+          const signal = researchController.signal;
+          const prepared = await prepareContextualImageGeneration({
+            userText: content, modelText, sceneContext: imageScene, referenceImage, useModelDescription,
+            userRequirements, refineScene: !pendingQuestion && !useModelDescription,
+          }, { signal });
+          signal.throwIfAborted();
+          return generateImageReply(prepared, {
+            userId: user.uid, conversationId: convId, messageId: assistantMsgId, referenceImage, signal,
+            sizeRequest: content, sizeContext: imageScene,
+          });
+        };
+        const deliverDocument = async (body, fields = {}) => {
+          let exportStatus = 'ready';
+          let exportError;
+          try {
+            const { exportDocument } = await import('../utils/documentExport.js');
+            if (!isCurrentRun()) return;
+            await exportDocument(body, requestedDocumentFormat);
+          } catch (error) {
+            exportStatus = 'failed';
+            exportError = error?.message || 'The download could not be prepared.';
+          }
+          if (!isCurrentRun()) return;
+          completedAnswer = body;
+          finishReply({
+            ...fields, content: body, exportFormat: requestedDocumentFormat, exportStatus,
+            ...(exportError ? { exportError } : {}),
+          });
+        };
         const recordTurn = async (titleSource, notificationBody) => {
           if (isNewChat && !isWorkplaceChat(convId)) {
             generateSmartTitle(content, titleSource).then((title) => {
@@ -2018,6 +2022,14 @@ export default function useChat() {
             body: isWorkplaceChat(convId) ? 'Your private Talio reply is ready in MIRA.' : notificationBody,
           }).catch(() => {});
         };
+
+        if (documentSource && !desktopWorkspaceRequest.active) {
+          await deliverDocument(documentSource);
+          if (!isCurrentRun()) return;
+          const summary = documentSource.split('\n', 1)[0];
+          await recordTurn(documentSource, summary);
+          return { answer: completedAnswer };
+        }
 
         // A complete visual brief can go straight to the image provider. Keep
         // the model-assisted path for turns that require interpreting a source.
@@ -2386,7 +2398,7 @@ export default function useChat() {
           }
 
           if (requestedDocumentFormat) {
-            const priorFileNames = historySource
+            const priorFileNames = modelContextHistory
               .flatMap((m) => (m.role === 'user' && Array.isArray(m.attachments)) ? m.attachments : [])
               .filter((a) => a && !a.isImage && (a.parsedText || a.parseError))
               .map((a) => a.name)
@@ -2394,16 +2406,16 @@ export default function useChat() {
             const currentFileNames = textAttachments.map((a) => a.name).filter(Boolean);
             const sourceFiles = [...new Set([...currentFileNames, ...priorFileNames])];
             const sourceHint = sourceFiles.length
-              ? ` The document must be built strictly from the uploaded file(s) already in this conversation: ${sourceFiles.join(', ')}. Do not introduce unrelated topics, web search snippets, or invented references.`
+              ? ` Use the relevant uploaded files as source material for this document: ${sourceFiles.join(', ')}. Do not introduce unrelated topics, web search snippets, or invented references.`
               : '';
-            if (!sourceFiles.length && retrievalPolicy.allowSearchTool) {
+            if (!sourceFiles.length && retrievalPolicy.allowSearchTool && (explicitlyRequestsExternalSearch || /\b(?:with|include|including|add)\s+(?:reference\s+)?(?:images?|photos?|pictures?)\b/i.test(content))) {
               const documentVisualScope = buildDocumentVisualScope(content);
               mediaForMessage = await fetchDocumentReferences(documentVisualScope, researchController.signal);
               documentVisualImages = (mediaForMessage?.images || []).slice(0, 3);
             }
             const verifiedImageBlock = documentVisualImages.length
               ? `\n\nAVAILABLE VERIFIED DOCUMENT IMAGES (use only these exact image lines if you include real images):\n${documentVisualImages.map((image, index) => imageMarkdownLine(image, index)).filter(Boolean).join('\n')}`
-              : '\n\nNo verified image URLs are available for this document request. Use mermaid diagrams for visuals; do not write image markdown.';
+              : '\n\nNo verified image URLs are available for this document request. Include a diagram only if it helps explain the requested content. Do not write image markdown.';
             userContent = `${userContent}\n\nDOCUMENT EXPORT REQUEST: Create the complete ${requestedDocumentFormat.toUpperCase()} document content now.${sourceHint} Return only the final document body in markdown. Start with the actual document title only. Do not add any conversational intro, fake download button, fake URL, placeholder link, page marker, image placeholder, download instruction, or note about markdown. Ignore any unrelated prior search results. Never include data:image, base64, generated data URL, placeholder, or invented image URLs.${verifiedImageBlock}`;
           }
 
@@ -3760,39 +3772,31 @@ export default function useChat() {
             } else if (definitionSubject) {
               fullText = appendDefinitionSources(fullText, []);
             }
+            const requestedFormat = clarificationForMessage || requestFailed || requestAborted ? null : requestedDocumentFormat;
+            const documentReply = requestedFormat && await recoverDocumentBody(fullText, () =>
+              sendChatMessage(history, undefined, [], {
+                tools: [], think: false,
+                systemPrompt: 'Write the full requested document body from the user’s brief and the applicable source material. The host creates the file from that body. Start with its title. Omit download claims and links to supposed files.',
+              })
+            );
+            if (!isCurrentRun()) return;
+            if (documentReply) fullText = documentReply.content;
             completedAnswer = fullText;
             if (options.voice) {
               options.onResponseChunk?.(fullText, { final: true });
               fullText = sanitizeVoiceOutput(fullText).replace(/\[(?:warm|confident|curious|neutral|laughs|chuckles|excited|reassuring|fast)\]/gi, '').trim();
             }
 
-            const requestedFormat = clarificationForMessage ? null : requestedDocumentFormat;
             let titleSource = fullText;
-            if (requestedFormat) {
-              const sanitizedContent = ensureVerifiedDocumentImages(sanitizeDocumentContent(fullText), documentVisualImages);
-              const fallbackContent = getFallbackExportContent(historySource);
-              const documentContent = isExportRefusal(sanitizedContent)
-                ? fallbackContent || sanitizedContent
-                : sanitizedContent;
-              titleSource = documentContent;
-              const documentUpdate = {
-                content: documentContent,
+            if (documentReply?.exportable) {
+              const body = ensureVerifiedDocumentImages(sanitizeDocumentContent(fullText), documentVisualImages);
+              titleSource = body;
+              await deliverDocument(body, {
                 ...(mediaForMessage ? { media: mediaForMessage } : {}),
-                isStreaming: false,
                 ...(finalThinkingText ? { thinkingContent: finalThinkingText } : {}),
                 ...(workspaceChangesForMessage.length ? { workspaceChanges: workspaceChangesForMessage } : {}),
-                exportFormat: requestedFormat,
-                exportStatus: 'ready',
-              };
-              try {
-                const filename = `mira-${requestedFormat}-${Date.now()}.${requestedFormat}`;
-                const { exportDocument } = await import('../utils/documentExport.js');
-                await exportDocument(documentContent, requestedFormat, filename);
-              } catch (exportErr) {
-                documentUpdate.exportStatus = 'failed';
-                documentUpdate.exportError = exportErr?.message || 'Export failed';
-              }
-              finishReply(documentUpdate);
+              });
+              if (!isCurrentRun()) return;
             } else {
               const assistantUpdate = {
                 content: fullText,

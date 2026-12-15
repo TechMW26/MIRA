@@ -11,7 +11,7 @@ import MindMap from './MindMap';
 import Chart from './Chart';
 import { MessageReferenceMedia } from './RelatedMedia';
 import UserAvatar from '../common/UserAvatar';
-import { sanitizeDocumentContent } from '../../utils/documentContent.js';
+import { documentFilename, isDocumentBody } from '../../utils/documentContent.js';
 import { executeDesktopTool } from '../../services/desktopBridge.js';
 
 const VIDEO_GEN_PATTERN = /\[VIDEO_GEN(?:\:\s*|\]\s*)([\s\S]*?)(?:\]|$)/i;
@@ -88,13 +88,9 @@ function normalizeExportFormat(value = '') {
 }
 
 function getSuggestedExportFormat(message) {
-  const explicit = normalizeExportFormat(message?.exportFormat || message?.documentFormat || '');
-  if (explicit) return explicit;
-
-  const content = String(message?.content || '');
-  const hasExportCue = /\[(?:download button|page\s+\d+)\]|\b(download|export|save)\b/i.test(content);
-  if (!hasExportCue) return '';
-  return normalizeExportFormat(content);
+  return isDocumentBody(message?.content)
+    ? normalizeExportFormat(message?.exportFormat || message?.documentFormat)
+    : '';
 }
 
 function isFakeDownloadHref(href = '') {
@@ -106,10 +102,6 @@ function getDownloadLinkFormat(children, href) {
   const combined = `${nodeToText(children)} ${href || ''}`;
   if (!/\b(download|export|save)\b/i.test(combined)) return '';
   return normalizeExportFormat(combined);
-}
-
-function cleanExportContent(content = '') {
-  return sanitizeDocumentContent(content);
 }
 
 function formatLabel(format) {
@@ -646,7 +638,7 @@ function GeneratedVideoCard({ prompt }) {
   );
 }
 
-function DocumentDownloadAction({ format, exporting, exportError, onExport }) {
+function DocumentDownloadAction({ format, exporting, exportError, status, onExport }) {
   if (!format) return null;
   const label = formatLabel(format);
   return (
@@ -662,7 +654,7 @@ function DocumentDownloadAction({ format, exporting, exportError, onExport }) {
         {exporting ? `Preparing ${label}...` : `Download ${label}`}
       </button>
       <span className="text-[11px]" style={{ color: exportError ? '#ef4444' : 'var(--text-tertiary)' }}>
-        {exportError || 'Ready to download.'}
+        {exportError || (status === 'ready' ? 'Ready to download.' : '')}
       </span>
     </div>
   );
@@ -755,6 +747,7 @@ function MessageBubble({ message, learningEnabled = false, precedingMessage, isL
   const canManageUserMessage = !message.author?.uid || message.author.uid === userProfile?.uid;
   const [copied, setCopied] = useState(false);
   const [exporting, setExporting] = useState(false);
+  const [downloadResult, setDownloadResult] = useState(null);
   const [showExportMenu, setShowExportMenu] = useState(false);
   const [showEditModal, setShowEditModal] = useState(false);
   const usesCode = hasMarkdownCode(message.content);
@@ -801,16 +794,18 @@ function MessageBubble({ message, learningEnabled = false, precedingMessage, isL
     setExporting(true);
     setShowExportMenu(false);
     try {
-      const filename = `mira-response-${Date.now()}.${format}`;
+      const filename = documentFilename(message.content, format);
       const { exportDocument } = await import('../../utils/documentExport.js');
-      await exportDocument(cleanExportContent(message.content), format, filename);
+      await exportDocument(message.content, format, filename);
+      setDownloadResult({ format, status: 'ready' });
     } catch (error) {
-      console.error('Export failed:', error);
-      alert('Export failed. Please try again.');
+      const failure = error?.message || 'Export failed. Please try again.';
+      setDownloadResult({ format, status: 'failed', error: failure });
+      if (format !== suggestedExportFormat) alert(failure);
     } finally {
       setExporting(false);
     }
-  }, [message.content]);
+  }, [message.content, suggestedExportFormat]);
 
   const handleRetry = useCallback(() => {
     if (!isUser || typeof onRetry !== 'function') return;
@@ -913,6 +908,7 @@ function MessageBubble({ message, learningEnabled = false, precedingMessage, isL
       const label = nodeToText(children);
       const linkFormat = getDownloadLinkFormat(children, href) || (/\b(download|export|save)\b/i.test(label) ? suggestedExportFormat : '');
       if (linkFormat && isFakeDownloadHref(href)) {
+        if (linkFormat !== suggestedExportFormat) return <span>{label}</span>;
         return (
           <button
             type="button"
@@ -1041,7 +1037,8 @@ function MessageBubble({ message, learningEnabled = false, precedingMessage, isL
                 <DocumentDownloadAction
                   format={suggestedExportFormat}
                   exporting={exporting}
-                  exportError={message.exportError}
+                  status={downloadResult?.format === suggestedExportFormat ? downloadResult.status : message.exportStatus}
+                  exportError={downloadResult?.format === suggestedExportFormat ? downloadResult.error : message.exportError}
                   onExport={handleExport}
                 />
               )}

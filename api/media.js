@@ -61,7 +61,9 @@ export async function handlePersistImage(body, { save = put, signal, gatewayToke
   }
   const referenceImage = String(body?.referenceImage || '').trim();
   const response = await generateImageResponse({
-    prompt, width: body?.width || 1280, height: body?.height || 1280, referenceImage, signal, gatewayToken,
+    prompt, referenceImage, signal, gatewayToken,
+    width: body?.width || (referenceImage ? undefined : 1280),
+    height: body?.height || (referenceImage ? undefined : 1280),
   });
   if (!response.ok) return response;
 

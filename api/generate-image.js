@@ -1,9 +1,10 @@
 export const config = { maxDuration: 120 };
-import { GATEWAY_IMAGE_MODEL, gatewayImageToken, generateGatewayImage } from './_gatewayImage.js';
+import { gatewayImageToken, generateGatewayImage } from './_gatewayImage.js';
 import { decodeImageResponse } from './_generatedImageBytes.js';
 import { guardRequest } from './_requestSecurity.js';
 
 const DEFAULT_SIZE = 1024;
+const MAX_IMAGE_PIXELS = 2048 * 2048;
 const MAX_PROMPT_CHARS = 32_000;
 const MAX_REFERENCE_URL_CHARS = 4096;
 // Leave time within the 120s function duration to save the completed image.
@@ -16,10 +17,19 @@ const POLLINATIONS_ORIGIN = String(process.env.POLLINATIONS_API_URL || 'https://
 const POLLINATIONS_GENERATIONS_URL = `${POLLINATIONS_ORIGIN}/v1/images/generations`;
 const POLLINATIONS_IMAGE_MODEL = 'black-forest-labs/flux.2-max';
 
-function boundedSize(value) {
-  const size = Number(value || DEFAULT_SIZE);
-  if (!Number.isFinite(size)) return DEFAULT_SIZE;
-  return Math.max(512, Math.min(1280, Math.round(size)));
+function boundedDimensions(width, height, minSide) {
+  const dimension = value => {
+    const n = Number(value);
+    return Number.isFinite(n) && n > 0 ? Math.max(1, Math.min(n, MAX_IMAGE_PIXELS)) : DEFAULT_SIZE;
+  };
+  const w = dimension(width);
+  const h = dimension(height);
+  const scale = Math.min(
+    Math.max(1, minSide / Math.min(w, h)),
+    Math.sqrt(MAX_IMAGE_PIXELS / (w * h)),
+    (MAX_IMAGE_PIXELS / minSide) / Math.max(w, h),
+  );
+  return { width: Math.max(minSide, Math.floor(w * scale)), height: Math.max(minSide, Math.floor(h * scale)) };
 }
 
 function normalizeReferenceImage(value = '') {
@@ -42,7 +52,7 @@ export function buildPollinationsPayload({ prompt, width, height, referenceImage
     prompt,
     model: POLLINATIONS_IMAGE_MODEL,
     n: 1,
-    size: `${width}x${height}`,
+    ...(width && height ? { size: `${width}x${height}` } : {}),
     quality: 'high',
     response_format: 'b64_json',
     safe: 'true,nsfw',
@@ -140,30 +150,32 @@ export async function generateImageResponse({ prompt, width, height, referenceIm
   const generationSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
   const imageRequest = {
     prompt: rawPrompt,
-    width: boundedSize(width),
-    height: boundedSize(height),
+    ...(!normalizedReference || (width && height) ? boundedDimensions(width, height, gatewayToken ? 768 : 512) : {}),
     referenceImage: normalizedReference,
     signal: generationSignal,
   };
   try {
     generationSignal.throwIfAborted();
-    if (pollinationsKey) {
-      const upstream = await fetchPollinationsImage(buildPollinationsPayload(imageRequest), pollinationsKey, generationSignal);
-      if (upstream.ok) {
-        return imageResponse(await decodeImageResponse(upstream), 'pollinations', POLLINATIONS_IMAGE_MODEL, normalizedReference);
+    if (gatewayToken) {
+      try {
+        const image = await generateGatewayImage({ ...imageRequest, token: gatewayToken });
+        return imageResponse(image, 'vercel-ai-gateway', image.model, normalizedReference);
+      } catch (error) {
+        // Only explicit account rejections establish that generation never began.
+        const accessRejected = ['gateway_credential_rejected', 'gateway_balance_required', 'model_entitlement_required'].includes(error?.code);
+        if (!pollinationsKey || !accessRejected) throw error;
       }
-      const detail = await upstream.json().catch(() => null);
-      const code = detail?.error?.code;
-      const failure = upstreamFailureResponse(upstream.status, code);
-      // A rejection before generation can safely use another provider. Any other
-      // result may be a safety decision or a request that has already incurred cost.
-      if (!gatewayToken || ![401, 402].includes(upstream.status) || failure.status === 400) return failure;
-    } else if (!gatewayToken) {
+    }
+    if (!pollinationsKey) {
       return failureResponse(503, 'provider_not_configured', 'The image provider is not configured.');
     }
     generationSignal.throwIfAborted();
-    const image = await generateGatewayImage({ ...imageRequest, token: gatewayToken });
-    return imageResponse(image, 'vercel-ai-gateway', GATEWAY_IMAGE_MODEL, normalizedReference);
+    const upstream = await fetchPollinationsImage(buildPollinationsPayload(imageRequest), pollinationsKey, generationSignal);
+    if (!upstream.ok) {
+      const detail = await upstream.json().catch(() => null);
+      return upstreamFailureResponse(upstream.status, detail?.error?.code);
+    }
+    return imageResponse(await decodeImageResponse(upstream), 'pollinations', POLLINATIONS_IMAGE_MODEL, normalizedReference);
   } catch (error) {
     if (signal?.aborted) return failureResponse(499, 'request_aborted', 'The image request was cancelled.');
     if (error?.status) return upstreamFailureResponse(error.status, error.code);

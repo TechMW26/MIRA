@@ -36,47 +36,185 @@ export function imagePromptCaption(prompt = '') {
   return details.join(' ');
 }
 
-function namedArtworkBrief(userText, history) {
-  const name = NAMED_ARTWORK.exec(userText)?.[1].trim();
-  if (!name || /^(?:social media|instagram|facebook|linkedin|new|next|previous|same)$/i.test(name)) return '';
-  if (/\b(?:from scratch|new topic|ignore (?:the )?(?:earlier|previous|old) (?:design|brief|concept))\b/i.test(userText)) return '';
-  // A named deliverable can refer to the design just discussed. Use only
-  // ordinary chat prose from that exchange, never imported workspace history.
-  const [request, reply] = history.slice(-2);
-  if (request?.role !== 'user' || reply?.role !== 'assistant') return '';
-  if ([request, reply].some(message => message.workspaceHistory || message.privateTalio || message.talioSealed
-    || message.attachments?.length || message.webPage || message.promptContent || message.media || message.generatedMedia
-    || message.clarification || message.interrupted || message.isStreaming)) return '';
-  function words(text) {
-    const normalized = text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
-    // A missing doubled final letter in a multiword name can still identify
-    // it. Normalize only for comparison, never for the prompt or visible copy.
-    return name.includes(' ') ? normalized.replace(/(\p{L})\1+(?= |$)/gu, '$1') : normalized;
+const EMPTY_BRIEF = { sceneContext: '', userRequirements: [] };
+const RESET = /\b(?:from scratch|new topic|unrelated (?:topic|question)|ignore (?:the )?(?:earlier|previous|old) (?:design|brief|concept|plan))\b/i;
+const ACKNOWLEDGMENT = /^(?:ok(?:ay)?|great|perfect|sure|cool|thanks|thank you|got it|understood|sounds good)[.!\s]*$/i;
+const ITEM_REFERENCE = /\b(?:option|idea|concept|post|item|slide|day)\s*#?\s*(\d+)\b|\b(first|second|third|fourth|fifth|sixth|seventh)\s+(?:one|option|idea|concept|post|item|slide)\b/i;
+const CHOOSE_IDEA = /\bone\s+(?:ofe?|off)\s+(?:(?:the|these|those|your)\s+)(?:(?:above|earlier|previous)\s+)?(?:ideas?|concepts?|options?|suggestions?|posts?)\b/i;
+const PLAN_REFERENCE = /\b(?:this|that|the (?:above|same|previous|selected|chosen|planned))\s+(?:post|poster|design|brief|plan|idea|option|concept|banner|cover|flyer)\b|\b(?:post|poster|design|brief|plan|concept)\s+(?:above|we (?:planned|discussed|chose))\b/i;
+const FOLLOWUP = /^(?:(?:please|actually|yes|also|and|instead|now)\b[ ,]*)*(?:keep|use|change|add|remove|replace|swap|pick|choose|go with|let[’']?s|make (?:it|that)|no\b|without|i (?:want|prefer|like))\b/i;
+const PLAN = /\b(?:content|campaign|marketing|creative|social media|instagram|posting)\s+(?:plan|calendar|ideas?|strategy)|\b(?:posts?|carousel|campaign)\b/i;
+const MAX_BRIEF_CHARS = 10_000;
+
+function ordinalItem(text) {
+  // Ordinals written on a sign or inside a newly described scene are part
+  // of that image. Only an ordinal in a selection phrase refers to a plan.
+  const prose = text.replace(/"[^"]*"|“[^”]*”/g, '');
+  const match = ITEM_REFERENCE.exec(prose);
+  if (!match || !/(?:^|\b(?:for|of|from|illustrate|render|draw|create|generate|use|select|choose|pick|with|prefer|like|try|show))\s*(?:the\s+)?$/i.test(prose.slice(0, match.index))) return 0;
+  return match?.[1] ? Number(match[1]) : match ? ['first', 'second', 'third', 'fourth', 'fifth', 'sixth', 'seventh'].indexOf(match[2].toLowerCase()) + 1 : 0;
+}
+
+function artworkName(text) {
+  const name = NAMED_ARTWORK.exec(text)?.[1].trim() || '';
+  return /^(?:social media|instagram|facebook|linkedin|new|next|previous|same|first|second|third)$/i.test(name) ? '' : name;
+}
+
+function namesSubject(text, name) {
+  if (!name) return false;
+  // A missed or doubled letter in a multiword product name is common
+  // in follow-ups. Only the comparison key is normalized.
+  function words(value) {
+    const normalized = value.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+    return name.includes(' ') ? normalized.replace(/(\p{L})\1+/gu, '$1') : normalized;
   }
-  const subject = ' ' + words(name) + ' ';
-  const namesSubject = text => (' ' + words(text) + ' ').includes(subject);
-  const ask = String(request.content || '').trim();
-  const answer = String(reply.content || '').trim();
-  if (/https?:\/\/|```|<html\b|\[MIRA_TOOL/i.test(ask + '\n' + answer)) return '';
-  const userNamedSubject = namesSubject(ask);
-  if (!ARTWORK_BRIEF.test(ask) && !(namesSubject(answer) && ARTWORK_BRIEF.test(answer))) return '';
-  if (!VISUAL_DETAIL.test(ask) && !VISUAL_DETAIL.test(answer)) return '';
+  return (' ' + words(text) + ' ').includes(' ' + words(name) + ' ');
+}
+
+function ordinaryMessage(message) {
+  if (!message || !['user', 'assistant'].includes(message.role)) return false;
+  if (message.workspaceHistory || message.privateTalio || message.talioSealed || message.attachments?.length
+    || message.webPage || message.promptContent || message.media || (message.referenceLookup && message.referenceLookup !== 'off') || message.workspaceChanges?.length
+    || message.exportFormat || message.taskRequested || message.interrupted || message.isStreaming) return false;
+  return !/https?:\/\/|```|<html\b|\[MIRA_TOOL/i.test(String(message.content || ''));
+}
+
+// Isolate the chosen row/section before passing a calendar or a list of
+// competing concepts to either model. Keep an entire selected multiline item.
+function selectedPlanText(text, name, item) {
+  const lines = text.split('\n');
+  const table = lines.filter(line => /^\s*\|.*\|/.test(line));
+  const separator = table.findIndex(line => /^\s*\|(?:\s*:?-+:?\s*\|)+\s*$/.test(line));
+  if (separator > 0 && table.length > separator + 1) {
+    const rows = table.slice(separator + 1);
+    const row = item ? rows[item - 1] : rows.find(line => namesSubject(line, name));
+    return row ? [table[separator - 1], row].join('\n') : '';
+  }
+  // Numbered Markdown lists and headings commonly represent the individual
+  // posts in a campaign, with unnumbered visual and copy lines underneath.
+  const itemStart = /^\s*(?:#{1,6}\s*|[-*]\s+)?(?:\*\*)?(?:(?:option|idea|concept|post|day|slide)\s+)?(\d+)\s*(?:[.):|–—-]|\*\*)/im;
+  const sections = [];
+  for (const line of lines) {
+    const match = line.match(itemStart);
+    if (match) sections.push({ number: Number(match[1]), lines: [line] });
+    else if (sections.length) sections.at(-1).lines.push(line);
+  }
+  if (sections.length > 1) {
+    const selected = item ? sections.find(section => section.number === item)
+      : sections.find(section => namesSubject(section.lines.join('\n'), name));
+    return selected ? selected.lines.join('\n').trim() : '';
+  }
+  return item > 1 && /^(?:#{1,6} |\d+[.)] |\|)/m.test(text) ? '' : text;
+}
+
+// A caption or hashtag list belongs to the published post, not the picture.
+// Prefer explicitly labeled art direction in social copy returned by chat.
+function visualExcerpt(text) {
+  // In a standalone art brief the opening line can describe the subject
+  // before a "Lighting:" section. Keep it as part of the scene.
+  if (!/(?:caption|hashtags?|call to action|(?:image|visual|photo)(?:\s*[/&]\s*visual)?\s+(?:suggestion|idea|direction))\s*:/i.test(text)) return text;
+  const lines = text.split('\n');
+  const visual = [];
+  let inVisual = false;
+  for (const line of lines) {
+    const heading = line.replace(/^[\s#>*-]+/, '').replace(/\*\*/g, '').trim();
+    if (/^(?:(?:image|photo|visual|design)(?:\s*[/&]\s*(?:image|photo|visual|design))?(?:\s+(?:suggestions?|directions?|concept|ideas?|brief|description))?|art direction|composition|lighting|palette|on[- ]image (?:text|copy)|text overlay)\s*:/i.test(heading)) {
+      inVisual = true;
+      visual.push(line);
+    } else if (/^(?:caption|hashtags?|cta|call to action|posting time|engagement|want\b|would you\b|let me know\b)/i.test(heading)
+      || /^\s*(?:#{1,6}\s+|\*\*[^*]+:\*\*)/.test(line)) {
+      inVisual = false;
+    } else if (inVisual) visual.push(line);
+  }
+  return visual.join('\n').trim();
+}
+
+export function resolveImageBrief(userText = '', history = []) {
+  const name = artworkName(userText);
+  let item = ordinalItem(userText) || (CHOOSE_IDEA.test(userText) ? 1 : 0);
+  const reference = SCENE_REFERENCE.test(userText) || PLAN_REFERENCE.test(userText);
+  const bare = BARE_IMAGE_REQUEST.test(userText);
+  if (RESET.test(userText) || !(name || item || reference || bare)) return EMPTY_BRIEF;
+
+  // Explicitly named artwork can be recovered across side topics. Bare
+  // references use adjacent ordinary turns only. A reset ends both searches.
+  const requirements = [];
   const details = [];
-  if (userNamedSubject && (VISUAL_DETAIL.test(ask) || ARTWORK_BRIEF.test(ask))) details.push(ask);
-  if ((userNamedSubject || namesSubject(answer)) && VISUAL_DETAIL.test(answer) && !CLARIFICATION_PATTERN.test(answer)) details.push(answer);
-  return details.join('\n\n');
+  let grounded = false;
+  const recent = history.slice(-12);
+  let end = recent.length;
+  while (end > 0) {
+    const userIndex = recent.slice(0, end).findLastIndex(message => message?.role === 'user');
+    const exchange = recent.slice(Math.max(userIndex, 0), end);
+    end = Math.max(0, userIndex);
+    if (!exchange.every(ordinaryMessage)) {
+      if (name) continue;
+      break;
+    }
+    const ask = userIndex < 0 ? '' : String(exchange[0].content || '').trim();
+    const reply = exchange.filter(message => message.role === 'assistant' && !message.clarification && !message.isClarification)
+      .map(message => String(message.content || '').trim())
+      .filter(text => text && !ACKNOWLEDGMENT.test(text) && !CLARIFICATION_PATTERN.test(text)).at(-1) || '';
+    if (!reply && (!ask || ACKNOWLEDGMENT.test(ask))) continue;
+    const marker = extractImagePrompt(reply);
+    if (marker || exchange.some(message => message.generatedMedia)) {
+      if (name) continue;
+      if (reference && marker && !name && !item) {
+        details.unshift(imagePromptCaption(marker));
+        grounded = true;
+      }
+      break;
+    }
+    if (RESET.test(ask)) break;
+    const dependent = FOLLOWUP.test(ask) || ACKNOWLEDGMENT.test(ask) || Boolean(ordinalItem(ask));
+    if (dependent) item ||= ordinalItem(ask);
+    const combined = [ask, reply].join('\n');
+    const matchesName = namesSubject(combined, name);
+    const numberedIdeas = item && /(?:^|\n)\s*(?:#{1,6}\s*|\*\*)?(?:(?:option|idea|post|day)\s+)?\d+[.)–—:-]/i.test(reply);
+    const visualPlan = ((ARTWORK_BRIEF.test(combined) || PLAN.test(combined)) && VISUAL_DETAIL.test(combined)) || numberedIdeas;
+    const product = ask.match(/\b(?:post|poster|banner|flyer|artwork|image)\s+(?:for|of|about|featuring|showing)\s+(.+?)(?:[.!?]\s*$|$)/i)?.[1]?.trim();
+    const concreteProduct = product && !/^(?:it|this|that|those|these|(?:our|my|the|a) (?:brand|product|idea|campaign|company|client))[.!?\s]*$/i.test(product);
+    if (name && !matchesName && !dependent) {
+      // An explicit product name can recover the brief across a side topic.
+      // Discard any modifiers belonging to that unrelated exchange as well.
+      requirements.length = 0;
+      details.length = 0;
+      grounded = false;
+      item = ordinalItem(userText);
+      continue;
+    }
+    if (!dependent && name && !(visualPlan || concreteProduct)) break;
+    if (!dependent && (bare || item || PLAN_REFERENCE.test(userText)) && !(visualPlan || concreteProduct)) break;
+    const section = selectedPlanText(reply, name, item);
+    if (reply && !section) break;
+    const selection = visualPlan ? visualExcerpt(section) || product : concreteProduct ? product : section;
+    const userDetail = ask && !ACKNOWLEDGMENT.test(ask) && !BARE_IMAGE_REQUEST.test(ask) ? selectedPlanText(ask, name, item) : '';
+    // An ordinary named request is grounded by a matching artwork brief.
+    // A dependent turn can carry modifiers but cannot identify a lost subject.
+    const anchor = name ? matchesName && (visualPlan || concreteProduct) : visualPlan || concreteProduct || (!dependent && reference && (selection || userDetail));
+    grounded ||= Boolean(anchor);
+    const chunk = [userDetail, selection].filter(Boolean);
+    if (userDetail) requirements.unshift(userDetail);
+    details.unshift(...chunk);
+    if (!dependent) break;
+  }
+  const sceneContext = [...new Set(details)].join('\n\n');
+  return grounded && sceneContext && sceneContext.length <= MAX_BRIEF_CHARS
+    ? { sceneContext, userRequirements: [...new Set(requirements)] } : EMPTY_BRIEF;
+}
+
+export function referencedImageCaption(request, visualMaterial) {
+  if (!(CHOOSE_IDEA.test(request) || ordinalItem(request) || SCENE_REFERENCE.test(request) || PLAN_REFERENCE.test(request) || BARE_IMAGE_REQUEST.test(request))) return '';
+  // Retain the user's own caption when they supplied changes or specific copy.
+  if (/["“]|\b(?:change|keep|add|remove|replace|without|but|instead|with|reading|saying|watercolou?r)\b/i.test(request)) return '';
+  const scene = visualMaterial.replace(/\*\*|^\s*#{1,6}\s*/g, '').trim()
+    .replace(/^(?:(?:image|photo|visual|design)(?:\s*[/&]\s*visual)?(?:\s+(?:suggestion|direction|concept|idea|brief|description))?\s*:\s*|(?:option|idea|concept|post|day|slide)?\s*\d+[.)–—:-]\s*)/i, '').trim();
+  const line = scene.split(/\n/)[0].trim();
+  return line.length <= 220 ? line : line.slice(0, 219).replace(/\s+\S*$/, '') + '…';
 }
 
 export function resolveImageSceneContext(userText = '', history = []) {
-  if (!SCENE_REFERENCE.test(userText)) return namedArtworkBrief(userText, history);
-  for (const message of [...history].reverse()) {
-    const text = String(message?.promptContent || message?.content || '').trim();
-    if (!text || text === userText || message.clarification || CLARIFICATION_PATTERN.test(text) || BARE_IMAGE_REQUEST.test(text)) continue;
-    if (message.role === 'assistant' || message.role === 'user') {
-      return imagePromptCaption(extractImagePrompt(text) || text);
-    }
-  }
-  return '';
+  return resolveImageBrief(userText, history).sceneContext;
 }
 
 function missingImageSubject(goal, question = 'What would you like the image to show?') {
@@ -92,7 +230,7 @@ export function prepareImageGeneration({ modelText, userText = '', sceneContext 
   const description = usableDescription ? candidate : '';
   const source = !referenceImage && useModelDescription && description !== request && description !== userText ? description : '';
   if (!prior && !referenceImage && !source) {
-    if (SCENE_REFERENCE.test(userText)) return missingImageSubject(userText, 'Which scene should I illustrate? Please describe it or paste the relevant message.');
+    if (SCENE_REFERENCE.test(userText) || PLAN_REFERENCE.test(userText) || ordinalItem(userText) || CHOOSE_IDEA.test(userText)) return missingImageSubject(userText, 'Which scene should I illustrate? Please describe it or paste the relevant message.');
     if (!request || BARE_IMAGE_REQUEST.test(userText) || BARE_IMAGE_REQUEST.test(request)) return missingImageSubject(userText);
   }
   const caption = request || description || prior;

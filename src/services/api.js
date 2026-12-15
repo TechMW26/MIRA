@@ -592,8 +592,10 @@ async function requestChatSegment({
   endpoint = '/api/chat',
   desktopCoding = false,
   requestClass = 'chat',
+  signal,
 }) {
-  const controller = new AbortController();
+  signal?.throwIfAborted();
+  const { controller, cleanup } = createAttemptSignal(signal);
   activeChatAbortController = controller;
 
   try {
@@ -713,6 +715,7 @@ async function requestChatSegment({
     }
     throw new Error('Chat request failed after automatic recovery.');
   } finally {
+    cleanup();
     if (activeChatAbortController === controller) {
       activeChatAbortController = null;
       activeChatRequestId = null;
@@ -749,8 +752,8 @@ function splitThinkingFromRaw(raw = '') {
   };
 }
 
-export async function runChatCompletion({ messages, images = [], systemPrompt, maxTokens, tools = [], think } = {}) {
-  const result = await requestChat({ messages, images, systemPrompt, maxTokens, tools, think });
+export async function runChatCompletion({ messages, images = [], systemPrompt, maxTokens, tools = [], think, signal } = {}) {
+  const result = await requestChat({ messages, images, systemPrompt, maxTokens, tools, think, signal });
   const answer = result?.answer || '';
   if (!answer) throw new Error('No result in response');
   return { result: answer };

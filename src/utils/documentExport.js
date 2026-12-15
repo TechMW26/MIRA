@@ -1,9 +1,9 @@
-import jsPDF from 'jspdf';
-import 'jspdf-autotable';
+import { jsPDF } from 'jspdf';
+import autoTable from 'jspdf-autotable/es';
 import { Document, Packer, Paragraph, TextRun, HeadingLevel, AlignmentType, Table, TableRow, TableCell, WidthType, BorderStyle, PageBreak, Header, Footer, PageNumber, ShadingType, ImageRun } from 'docx';
 import PptxGenJS from 'pptxgenjs';
 import { marked } from 'marked';
-import { sanitizeDocumentContent } from './documentContent.js';
+import { documentFilename, sanitizeDocumentContent } from './documentContent.js';
 
 export { detectDocumentRequest, sanitizeDocumentContent } from './documentContent.js';
 
@@ -403,12 +403,15 @@ function parseMarkdownAdvanced(content) {
     }
   }
 
+  if (!sections.some(section => !['space', 'divider'].includes(section.type))) {
+    throw new Error('There is no renderable document content.');
+  }
   return sections;
 }
 
 // Get current document style from localStorage
 function getCurrentStyle() {
-  const styleKey = localStorage.getItem('mira_document_style') || 'professional';
+  const styleKey = globalThis.localStorage?.getItem('mira_document_style') || 'professional';
   const styles = {
     professional: { primary: [37, 99, 235], secondary: [30, 64, 175], accent: [59, 130, 246] },
     modern: { primary: [139, 92, 246], secondary: [124, 58, 237], accent: [167, 139, 250] },
@@ -575,7 +578,7 @@ function getDocumentRecipe(profile, style) {
 }
 
 // ==================== PROFESSIONAL PDF GENERATION ====================
-export async function generatePDF(content, filename = 'document.pdf') {
+async function buildPDF(content, filename) {
   const doc = new jsPDF({
     orientation: 'portrait',
     unit: 'mm',
@@ -791,12 +794,8 @@ export async function generatePDF(content, filename = 'document.pdf') {
   };
 
   drawCover();
-  doc.addPage();
+  if (renderSections.length) doc.addPage();
   y = 34;
-
-  if (renderSections.length === 0) {
-    renderSections.push({ type: 'paragraph', content: 'No document content was available to export.' });
-  }
 
   let chapterNumber = 0;
 
@@ -955,7 +954,7 @@ export async function generatePDF(content, filename = 'document.pdf') {
 
     } else if (section.type === 'table') {
       checkPageBreak(30);
-      doc.autoTable({
+      autoTable(doc, {
         startY: y,
         head: [section.header],
         body: section.rows,
@@ -1062,11 +1061,11 @@ export async function generatePDF(content, filename = 'document.pdf') {
     drawPageChrome(pageIndex, totalPages);
   }
 
-  doc.save(filename);
+  return doc.output('blob');
 }
 
 // ==================== PROFESSIONAL DOCX GENERATION ====================
-export async function generateDOCX(content, filename = 'document.docx') {
+async function buildDOCX(content, filename) {
   const sections = parseMarkdownAdvanced(sanitizeDocumentContent(content));
   const meta = getDocumentMeta(sections, filename);
   const renderSections = getRenderableSections(sections, meta);
@@ -1118,14 +1117,10 @@ export async function generateDOCX(content, filename = 'document.docx') {
     );
   }
 
-  coverParagraphs.push(new Paragraph({ children: [new PageBreak()] }));
+  if (renderSections.length) coverParagraphs.push(new Paragraph({ children: [new PageBreak()] }));
   children.push(...coverParagraphs);
 
-  const contentSections = renderSections.length
-    ? renderSections
-    : [{ type: 'paragraph', content: 'No document content was available to export.' }];
-
-  for (const section of contentSections) {
+  for (const section of renderSections) {
     if (section.type === 'heading1') {
       children.push(
         new Paragraph({
@@ -1407,17 +1402,11 @@ export async function generateDOCX(content, filename = 'document.docx') {
     ],
   });
 
-  const blob = await Packer.toBlob(doc);
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = filename;
-  a.click();
-  URL.revokeObjectURL(url);
+  return Packer.toBlob(doc);
 }
 
 // ==================== PROFESSIONAL PPTX GENERATION ====================
-export async function generatePPTX(content, filename = 'presentation.pptx') {
+async function buildPPTX(content, filename) {
   const pptx = new PptxGenJS();
   const sections = parseMarkdownAdvanced(sanitizeDocumentContent(content));
   const meta = getDocumentMeta(sections, filename);
@@ -1577,11 +1566,7 @@ export async function generatePPTX(content, filename = 'presentation.pptx') {
     }
   };
 
-  const deckSections = renderSections.length
-    ? renderSections
-    : [{ type: 'paragraph', content: 'No document content was available to export.' }];
-
-  for (const section of deckSections) {
+  for (const section of renderSections) {
     if (section.type === 'heading1' || section.type === 'heading2') {
       flushSlide();
       currentSlide = pptx.addSlide();
@@ -1691,28 +1676,38 @@ export async function generatePPTX(content, filename = 'presentation.pptx') {
 
   flushSlide();
 
-  await pptx.writeFile({ fileName: filename });
+  const bytes = await pptx.write({ outputType: 'arraybuffer' });
+  return new Blob([bytes], { type: 'application/vnd.openxmlformats-officedocument.presentationml.presentation' });
 }
 
-// Main export function
-export async function exportDocument(content, format, filename) {
-  try {
-    switch (format) {
-      case 'pdf':
-        await generatePDF(content, filename || 'document.pdf');
-        break;
-      case 'docx':
-        await generateDOCX(content, filename || 'document.docx');
-        break;
-      case 'pptx':
-        await generatePPTX(content, filename || 'presentation.pptx');
-        break;
-      default:
-        throw new Error('Unsupported format');
-    }
-    return true;
-  } catch (error) {
-    console.error('Export error:', error);
-    throw error;
-  }
+const renderDocument = { pdf: buildPDF, docx: buildDOCX, pptx: buildPPTX };
+
+export async function createDocumentBlob(content, format, filename = documentFilename(content, format)) {
+  if (!Object.hasOwn(renderDocument, format)) throw new Error('Unsupported document format');
+  const body = sanitizeDocumentContent(content);
+  if (!body) throw new Error('There is no document content to export.');
+  const blob = await renderDocument[format](body, filename);
+  if (!blob?.size) throw new Error('The document could not be generated.');
+  return blob;
 }
+
+export async function exportDocument(content, format, filename = documentFilename(content, format)) {
+  const blob = await createDocumentBlob(content, format, filename);
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  try {
+    document.body.appendChild(link);
+    link.click();
+  } finally {
+    link.remove();
+    // Browsers may resolve the download after the click handler finishes.
+    setTimeout(() => URL.revokeObjectURL(url), 30000);
+  }
+  return true;
+}
+
+export const generatePDF = (content, filename = 'document.pdf') => exportDocument(content, 'pdf', filename);
+export const generateDOCX = (content, filename = 'document.docx') => exportDocument(content, 'docx', filename);
+export const generatePPTX = (content, filename = 'presentation.pptx') => exportDocument(content, 'pptx', filename);

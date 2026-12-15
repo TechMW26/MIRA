@@ -19,6 +19,8 @@ function setTestEnv(t, key, value) {
 }
 
 function mockImageProvider(t, responder) {
+  setTestEnv(t, 'AI_GATEWAY_API_KEY', undefined);
+  setTestEnv(t, 'VERCEL_OIDC_TOKEN', undefined);
   setTestEnv(t, 'POLLINATIONS_API_KEY', 'test-provider-key');
   setTestEnv(t, 'BLOB_READ_WRITE_TOKEN', 'test-storage-token');
   return t.mock.method(globalThis, 'fetch', responder ?? (() => Response.json({
@@ -110,6 +112,21 @@ test('upload failures return a storage error without exposing SDK messages or an
   assert.equal(payload.image, undefined);
 });
 
+test('saves the gateway model and original reference and keeps the edit at its source size by default', async t => {
+  const provider = mockImageProvider(t);
+  const referenceImage = 'https://blob.example.test/previous.png';
+  const response = await handlePersistImage({ ...requestBody, referenceImage }, {
+    gatewayToken: 'test-gateway-key', save: async () => ({ url: 'https://blob.example.test/edited.png' }),
+  });
+  assert.equal(response.status, 200);
+  const { image } = await response.json();
+  assert.equal(image.model, 'microsoft/mai-image-2.7');
+  assert.equal(image.mode, 'edit');
+  assert.equal(image.referenceImage, referenceImage);
+  const body = JSON.parse(provider.mock.calls[0].arguments[1].body);
+  assert.deepEqual(body.images, [{ image_url: referenceImage }]);
+  assert.equal(body.size, undefined);
+});
 test('long scene details and literal line breaks survive both generation and storage', async t => {
   const provider = mockImageProvider(t);
   const prompt = 'A detailed landscape. '.repeat(230) + '\nPoster text:\nOPEN\nTODAY';

@@ -9,7 +9,7 @@ A conversational, research, vision, and media assistant backed by MIRA and DeepS
 - **Chat Interface** — Streaming responses, markdown rendering, syntax-highlighted code
 - **Permission-gated Chrome MCP inspection** — Agents can request structured website documentation only after user approval
 - **Image Analysis** — Pollinations vision (OpenAI-compatible API)
-- **Image Generation** — FLUX.2 Max creates images and edits the previous image in chat. Both Pollinations and the Vercel AI Gateway fallback use this model. MIRA saves the image and its model identifier with the chat.
+- **Image Generation** — MAI-Image-2.7 creates images and edits a reference image through Vercel AI Gateway. FLUX.2 Max handles requests when the gateway model is unavailable to the team or MIRA uses its Pollinations connection. Each saved image records the model that produced it.
 - **Project Management** — Organize conversations into projects
 - **Authentication** — Email/password registration and login via Firebase
 - **Chat History** — Full conversation persistence with Firebase Realtime Database
@@ -50,6 +50,9 @@ POLLINATIONS_API_KEY=
 POLLINATIONS_VIDEO_MODEL=wan-pro
 POLLINATIONS_VISION_MODEL=openai
 
+# Image generation uses project OIDC on Vercel. For the same model locally, set a server-side gateway key.
+AI_GATEWAY_API_KEY=
+
 # Primary web chat provider (OpenAI-compatible). Falls back to DeepSeek.
 MIRA_BASE_URL=
 MIRA_OPENAI_BASE_URL=
@@ -77,7 +80,7 @@ MIRA_DESKTOP_CODING_PROVIDER=deepseek
 - **Backend:** Vercel Serverless Functions (Edge Runtime)
 - **Database:** Firebase Realtime Database
 - **Auth:** Custom auth via Firebase RTB (SHA-256 hashed passwords)
-- **AI:** MIRA (OpenAI-compatible endpoint) for primary chat with DeepSeek Flash as fallback, DeepSeek Pro plus Pollinations for coding workspaces, Pollinations for media generation and image analysis
+- **AI:** MIRA (OpenAI-compatible endpoint) for primary chat with DeepSeek Flash as fallback, DeepSeek Pro plus Pollinations for coding workspaces, Vercel AI Gateway for image generation and edits, and Pollinations for video generation, image analysis and fallback image generation
 
 ## Internet Search Orchestration
 
