@@ -242,3 +242,30 @@ test('untitled post options stay with their captions in Word and PDF, without an
     checkOrder((await page.getTextContent()).items.map(item=>item.str).join(' '));
   } finally { await pdf.destroy(); }
 });
+
+test('emoji in a caption preserves selectable text, glyph counts and the PDF body width', async (t) => {
+  const { createDocumentBlob } = await import('../utils/documentExport.js');
+  const { getDocument, OPS } = await import('pdfjs-dist/legacy/build/pdf.mjs');
+  const paragraph = ('A warm cup of coffee with a friend. ').repeat(4) +
+    'Coffee ☕✨ tastes better together. This gift 🎁✨ is for the weekend.';
+  const painted = [];
+  const original = globalThis.document;
+  globalThis.document = {createElement: () => ({
+    getContext: () => ({fillText: glyph => painted.push(glyph)}),
+    toDataURL: () => 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGMI2PcBAANgAf/r+W+kAAAAAElFTkSuQmCC',
+  })};
+  t.after(() => { if (original) globalThis.document = original; else delete globalThis.document; });
+  const blob = await createDocumentBlob(paragraph, 'pdf');
+  assert.deepEqual(painted, ['☕','✨','🎁']);
+  const pdf = await getDocument({data:new Uint8Array(await blob.arrayBuffer()),useSystemFonts:true}).promise;
+  try {
+    const page = await pdf.getPage(1);
+    const items = (await page.getTextContent()).items;
+    const text = items.map(item => item.str).join(' ').replace(/\s+/g,' ');
+    assert.ok(text.includes(paragraph.replace(/[☕✨🎁]/gu,'').replace(/\s+/g,' ').trim()));
+    const imageOps = (await page.getOperatorList()).fnArray.filter(op => op === OPS.paintImageXObject);
+    assert.equal(imageOps.length, 4);
+    const rightMargin = page.view[2] - 18 * 72 / 25.4;
+    assert.ok(items.every(item => item.transform[4] + item.width <= rightMargin + 1));
+  } finally { await pdf.destroy(); }
+});

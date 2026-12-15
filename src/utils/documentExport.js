@@ -796,10 +796,55 @@ async function buildPDF(sections, filename) {
     return false;
   };
 
-  const renderWrappedText = (lines, x, lineHeight, options = {}) => {
-    for (const line of lines) {
+  const emoji = /\p{Extended_Pictographic}|\p{Regional_Indicator}|\u20e3/u;
+  const emojiImages = new Map();
+  const emojiImage = (glyph) => {
+    if (!emojiImages.has(glyph)) {
+      const canvas = document.createElement('canvas');
+      canvas.width = canvas.height = 96;
+      const ctx = canvas.getContext('2d');
+      ctx.font = '76px "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(glyph, 48, 50);
+      emojiImages.set(glyph, canvas.toDataURL('image/png'));
+    }
+    return emojiImages.get(glyph);
+  };
+
+  const renderWrappedText = (text, x, width, lineHeight) => {
+    // jsPDF's built-in Helvetica cannot encode emoji. Reserve one em in the
+    // normal word wrap per grapheme, then paint only that grapheme as an image.
+    const marker = '\ue000';
+    const glyphs = [];
+    let wrapText = text;
+    let metrics;
+    if (emoji.test(text)) {
+      const segmenter = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+      wrapText = Array.from(segmenter.segment(text), ({ segment }) => {
+        if (!emoji.test(segment) && segment !== marker) return segment;
+        glyphs.push(segment);
+        return marker;
+      }).join('');
+      const { widths, kerning } = doc.getFont().metadata.Unicode;
+      metrics = { widths: { ...widths, [marker.charCodeAt(0)]: widths.fof }, kerning };
+    }
+    const em = doc.getFontSize() / doc.internal.scaleFactor;
+    let glyphIndex = 0;
+    for (const line of doc.splitTextToSize(wrapText, width, metrics)) {
       checkPageBreak(lineHeight + 4);
-      doc.text(line, x, y, options);
+      let cursor = x;
+      const runs = glyphs.length ? line.split(marker) : [line];
+      runs.forEach((run, index) => {
+        if (index) {
+          doc.addImage(emojiImage(glyphs[glyphIndex++]), 'PNG', cursor, y - em * 0.82, em, em);
+          cursor += em;
+        }
+        if (run) {
+          doc.text(run, cursor, y);
+          cursor += doc.getTextWidth(run);
+        }
+      });
       y += lineHeight;
     }
   };
@@ -901,8 +946,7 @@ async function buildPDF(sections, filename) {
       doc.setFontSize(10.5);
       doc.setFont('helvetica', 'normal');
       doc.setTextColor(51, 65, 85);
-      const lines = doc.splitTextToSize(section.content, contentWidth);
-      renderWrappedText(lines, margin, 5.8);
+      renderWrappedText(section.content, margin, contentWidth, 5.8);
       y += 3;
 
     } else if (section.type === 'bullet-list' || section.type === 'ordered-list') {
