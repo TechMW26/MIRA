@@ -60,7 +60,9 @@ export function isDocumentBody(content) {
   const body = sanitizeDocumentContent(content);
   if (!body || !/[\p{L}\p{N}]/u.test(body) || acknowledgment.test(body)) return false;
   const first = body.split('\n', 1)[0].replace(/^[\s#*>-]+/, '').trim();
-  if (/^(?:(?:sorry|unfortunately)[,!.\s]+)?(?:as an ai\b|i (?:can(?:not|['’]t)|could(?: not|n['’]t)|won['’]t|am unable|am not able)\b|i['’]m (?:unable|not able)\b|this task is incomplete\b|i completed \d+ of \d+ parts\b)/i.test(first)) return false;
+  if (/^(?:this task is incomplete|i completed \d+ of \d+ parts)\b/i.test(first)) return false;
+  const refusal = /^(?:(?:sorry|unfortunately)[,!.\s]+)?(?:as an ai[^,.]*[, ]+)?i(?: (?:can(?:not|['’]t)|could(?: not|n['’]t)|won['’]t|am unable to|am not able to)|['’]m (?:unable|not able) to)\s+(?:help|assist|comply|fulfil+l?|do|process|perform|complete|verify|access|retrieve|provide|supply|attach|download|upload|create|generate|prepare|export|deliver|make|write|produce|send|save|open|carry out)\b/i;
+  if (refusal.test(first)) return false;
   if (/^\[(?:MIRA_TOOL|TOOL_CALL|IMAGE_GEN|VIDEO_GEN|WEB_SEARCH)\b|^\{\s*"(?:tool|status|name)"\s*:/i.test(body)) return false;
   // Standalone delivery claims, download links and promises are not file contents.
   if (isDeliveryClaim(body) || /_Response interrupted before completion\. Ask me to continue from here\._$/i.test(body)) return false;
@@ -89,8 +91,10 @@ function getCaption(body, ask) {
   if (labels.length > 1) return '';
   const index = labels[0];
   const caption = [lines[index].match(label)[1]];
+  const nextSection = /^(?:hashtags?|cta|call to action|posting time|schedule|(?:visual|art|design)(?:s| brief| direction| suggestion)?(?: for the post)?|image(?: prompt| idea| suggestion)?)(?:\s*[:–—]|\s*$)/i;
   for (const line of lines.slice(index + 1)) {
-    if (/^\s*(?:#{1,6}\s+|(?:[-*]\s+)?\*\*[^*]+?:?\*\*\s*:|(?:[-*]\s+)?(?:\*\*)?(?:visuals?|hashtags?|design(?: brief)?|call to action|posting time|image prompt)\b\s*:)/i.test(line)) break;
+    const labelText = line.trim().replace(/^(?:[-*]\s+|\d+[.)]\s*)/, '').replace(/\*\*|__/g, '');
+    if (/^\s*(?:#{1,6}\s+|(?:[-*]\s+)?\*\*[^*]+?:?\*\*\s*:)/.test(line) || nextSection.test(labelText)) break;
     caption.push(line);
   }
   return caption.join('\n').trim();
@@ -138,6 +142,45 @@ export function getDocumentExportSource(request = '', history = []) {
   const text = String(request).trim().replace(/\s+/g, ' ');
   if (!(formatOnly.test(text) || wordsOnly.test(text) || shortFormat.test(text))) return '';
   return previousDocumentSource(history, text)?.body || '';
+}
+
+// An explicit request for both artifacts can use the immediately preceding saved
+// illustration. Keep its storage URL separate from chat text for future downloads.
+export function getIllustratedDocument(request, history, { userId, conversationId }) {
+  const imageClause = /(?:,?\s+(?:and(?: include| add)?|with|including|plus)\s+)(?:(?:the|this|that|its|our)\s+)(?:(?:saved|generated|previous|last)\s+)?(?:image|illustration|picture|artwork)(?:\s+(?:(?:that|which)\s+)?(?:you|we)\s+(?:just |already )?(?:made|created|generated|drew))?\b/i;
+  const plainRequest = String(request).replace(imageClause, '').trim();
+  if (plainRequest === request || !/\b(?:post|caption|plan|outline)\b/i.test(plainRequest)
+    || !(formatOnly.test(plainRequest) && detectDocumentRequest(plainRequest, false, history))) return null;
+  const question = 'Which saved image and post or plan should I include in the document? Please identify them in this chat.';
+  const isOrdinary = message => message && !message.workspaceHistory && !message.privateTalio && !message.talioSealed
+    && !message.isStreaming && !message.interrupted && !message.clarification && !message.isClarification
+    && !message.attachments?.length && !message.webPage && !message.promptContent && !message.workspaceChanges?.length
+    && !message.media && (!message.referenceLookup || message.referenceLookup === 'off');
+  const chat = history.filter(message => ['user','assistant'].includes(message?.role));
+  while (chat.length >= 2 && chat.slice(-2).every(message => isOrdinary(message) && acknowledgment.test(message.content))) {
+    chat.splice(-2);
+  }
+  const latest = chat.at(-1);
+  const image = latest?.generatedMedia?.images?.length === 1 && latest.generatedMedia.images[0];
+  if (!userId || !conversationId || !image || chat.length < 4 || !chat.slice(-4).every(isOrdinary) || latest.role !== 'assistant') return { question };
+  let url;
+  try { url = new URL(image.url); } catch { return { question }; }
+  const path = String(image.pathname || '').split('/');
+  if (!url || url.protocol !== 'https:' || !url.hostname.endsWith('.public.blob.vercel-storage.com')
+    || url.pathname !== '/' + image.pathname || path.length !== 4 || path[0] !== 'generated'
+    || path[1] !== userId || path[2] !== conversationId || !latest.id
+    || !path[3].slice(0, path[3].lastIndexOf('.')).endsWith('-' + latest.id)) return { question };
+  const ask = String(chat.at(-2)?.content || '').trim();
+  const subject = ask.match(/\b(?:of|for) (?:this|that) ([\p{L}\p{N}-]+)/iu)?.[1];
+  if (subject && !/^(?:post|caption|plan|outline|scene|idea|concept|design|image)$/i.test(subject)
+    && !chat.slice(-4, -2).some(message => String(message.content).toLowerCase().includes(subject.toLowerCase()))) return { question };
+  const refersToPrevious = /\b(?:its (?:image|illustration)|(?:of|from|for|using|based on) (?:it|the above|(?:(?:this|that|the) (?:plan|outline|post|caption))))(?:\s+please)?[.!?\s]*$/i.test(ask)
+    || Boolean(resolveImageSceneContext(ask, chat.slice(-4, -2)));
+  if (!refersToPrevious) return { question };
+  // Check the image request against this particular preceding text exchange.
+  // An unrelated intervening exchange cannot supply part of the document.
+  const body = getDocumentExportSource(plainRequest, chat.slice(-4));
+  return body ? { body, imageUrl: url.href } : { question };
 }
 
 export function detectDocumentRequest(message = '', hasFileAttachments = false, history = []) {

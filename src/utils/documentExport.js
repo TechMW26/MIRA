@@ -253,6 +253,22 @@ async function fetchMediaForSection(section) {
   if (section.type === 'mermaid') {
     return await renderMermaidToDataUrl(section.content);
   }
+  if (section.requiredImage) {
+    const data = await loadImageAsDataUrl(section.src);
+    if (!data) throw new Error('The saved image could not be loaded. Retry the download to include it.');
+    const image = new Image();
+    image.src = data;
+    try { await image.decode(); }
+    catch { throw new Error('The saved image could not be decoded. Retry the download to include it.'); }
+    if (/^data:image\/(?:png|jpe?g);/i.test(data)) return data;
+    // Office supports JPEG and PNG across readers. Preserve other generated
+    // raster formats by converting their decoded pixels to PNG for embedding.
+    const canvas = document.createElement('canvas');
+    canvas.width = image.naturalWidth;
+    canvas.height = image.naturalHeight;
+    canvas.getContext('2d').drawImage(image, 0, 0);
+    return canvas.toDataURL('image/png');
+  }
   if (section.type === 'image') {
     return await loadImageAsDataUrl(section.src);
   }
@@ -578,7 +594,7 @@ function getDocumentRecipe(profile, style) {
 }
 
 // ==================== PROFESSIONAL PDF GENERATION ====================
-async function buildPDF(content, filename) {
+async function buildPDF(sections, filename) {
   const doc = new jsPDF({
     orientation: 'portrait',
     unit: 'mm',
@@ -586,7 +602,6 @@ async function buildPDF(content, filename) {
     compress: true,
   });
 
-  const sections = parseMarkdownAdvanced(sanitizeDocumentContent(content));
   const pageWidth = doc.internal.pageSize.width;
   const pageHeight = doc.internal.pageSize.height;
   const margin = 18;
@@ -1017,6 +1032,7 @@ async function buildPDF(content, filename) {
           doc.addImage(dataUrl, format, xPos, y, imgW, imgH, undefined, 'FAST');
           y += imgH + 4;
         } catch (err) {
+          if (section.requiredImage) throw new Error('The saved image could not be embedded in this document.');
           console.warn('PDF addImage failed:', err);
           doc.setFontSize(9);
           doc.setFont('helvetica', 'italic');
@@ -1065,8 +1081,7 @@ async function buildPDF(content, filename) {
 }
 
 // ==================== PROFESSIONAL DOCX GENERATION ====================
-async function buildDOCX(content, filename) {
-  const sections = parseMarkdownAdvanced(sanitizeDocumentContent(content));
+async function buildDOCX(sections, filename) {
   const meta = getDocumentMeta(sections, filename);
   const renderSections = getRenderableSections(sections, meta);
   const style = getCurrentStyle();
@@ -1334,6 +1349,7 @@ async function buildDOCX(content, filename) {
             );
           }
         } catch (err) {
+          if (section.requiredImage) throw new Error('The saved image could not be embedded in this document.');
           console.warn('DOCX image embed failed:', err);
           children.push(
             new Paragraph({
@@ -1406,9 +1422,8 @@ async function buildDOCX(content, filename) {
 }
 
 // ==================== PROFESSIONAL PPTX GENERATION ====================
-async function buildPPTX(content, filename) {
+async function buildPPTX(sections, filename) {
   const pptx = new PptxGenJS();
-  const sections = parseMarkdownAdvanced(sanitizeDocumentContent(content));
   const meta = getDocumentMeta(sections, filename);
   const renderSections = getRenderableSections(sections, meta);
   const style = getCurrentStyle();
@@ -1656,6 +1671,7 @@ async function buildPPTX(content, filename) {
             });
           }
         } catch (err) {
+          if (section.requiredImage) throw new Error('The saved image could not be embedded in this document.');
           console.warn('PPTX image embed failed:', err);
           mediaSlide.addText(section.type === 'mermaid' ? 'Diagram could not be embedded.' : 'Image could not be embedded.', {
             x: 0.5, y: 2.7, w: 12.2, h: 0.5,
@@ -1682,17 +1698,19 @@ async function buildPPTX(content, filename) {
 
 const renderDocument = { pdf: buildPDF, docx: buildDOCX, pptx: buildPPTX };
 
-export async function createDocumentBlob(content, format, filename = documentFilename(content, format)) {
+export async function createDocumentBlob(content, format, filename = documentFilename(content, format), imageUrl) {
   if (!Object.hasOwn(renderDocument, format)) throw new Error('Unsupported document format');
   const body = sanitizeDocumentContent(content);
   if (!body) throw new Error('There is no document content to export.');
-  const blob = await renderDocument[format](body, filename);
+  const sections = parseMarkdownAdvanced(body);
+  if (imageUrl) sections.push({ type: 'image', src: imageUrl, alt: '', requiredImage: true });
+  const blob = await renderDocument[format](sections, filename);
   if (!blob?.size) throw new Error('The document could not be generated.');
   return blob;
 }
 
-export async function exportDocument(content, format, filename = documentFilename(content, format)) {
-  const blob = await createDocumentBlob(content, format, filename);
+export async function exportDocument(content, format, filename = documentFilename(content, format), imageUrl) {
+  const blob = await createDocumentBlob(content, format, filename, imageUrl);
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
   link.href = url;

@@ -3,6 +3,7 @@ import { groundLearningAnswer, readLearningReferences } from './_conversationLea
 import { guardRequest } from './_requestSecurity.js';
 import { readMiraProviderError } from './_miraProviderError.js';
 import { hasProviderToolMarkup, requestsProviderToolDocs } from '../src/services/toolArguments.js';
+import { chatPlanRequest, preservePlanTableTitle } from '../src/services/planTable.js';
 import { requestScriptNinja, resolveScriptNinjaModel, scriptNinjaConfigured } from './_scriptNinja.js';
 import {
   composeMiraSystemPrompt,
@@ -202,7 +203,7 @@ function normalizeMessages(messages = [], systemPrompt = '', requestClass = 'cha
     ];
   }
   return [
-    { role: 'system', content: withResearchDate(composeMiraSystemPrompt(systemPrompt)) },
+    { role: 'system', content: withResearchDate(composeMiraSystemPrompt(systemPrompt, chatPlanRequest(messages, requestClass))) },
     ...(includeIdentityPrimer ? MIRA_IDENTITY_PRIMER : []),
     ...withoutSystem,
   ];
@@ -228,6 +229,10 @@ export function sanitizeTools(tools = []) {
   });
 }
 
+function completedChatText(body, text, finishReason) {
+  return finishReason === 'stop' ? preservePlanTableTitle(chatPlanRequest(body?.messages, body?.requestClass), text) : text;
+}
+
 export async function managedFallbackResponse(body, signal) {
   const controller = new AbortController();
   const abort = () => controller.abort();
@@ -237,14 +242,14 @@ export async function managedFallbackResponse(body, signal) {
   try {
     const result = await requestManagedChat({
       messages: body?.messages,
-      systemPrompt: withResearchDate(composeMiraSystemPrompt(body?.systemPrompt)),
+      systemPrompt: withResearchDate(composeMiraSystemPrompt(body?.systemPrompt, chatPlanRequest(body?.messages, body?.requestClass))),
       tools: sanitizeTools(body?.tools),
       maxTokens: body?.max_tokens,
       signal: controller.signal,
     });
     const message = result.toolCalls?.length
       ? { tool_calls: result.toolCalls }
-      : { content: result.suggestion || '' };
+      : { content: completedChatText(body, result.suggestion || '', result.finishReason) };
     return new Response(`${JSON.stringify({ message, done: true })}\n`, {
       status: 200,
       headers: {
@@ -262,7 +267,7 @@ export async function managedFallbackResponse(body, signal) {
 export async function deepSeekChatResponse(body, signal, { recovery = '' } = {}) {
   const result = await requestDeepSeekChat({
     messages: body?.messages,
-    systemPrompt: withResearchDate(composeMiraSystemPrompt(body?.systemPrompt)),
+    systemPrompt: withResearchDate(composeMiraSystemPrompt(body?.systemPrompt, chatPlanRequest(body?.messages, body?.requestClass))),
     tools: sanitizeTools(body?.tools),
     maxTokens: body?.max_tokens,
     think: body?.think === true,
@@ -274,7 +279,7 @@ export async function deepSeekChatResponse(body, signal, { recovery = '' } = {})
     return jsonResponse({ error: 'The model returned an invalid tool call. No tool was run.', code: 'mira_invalid_tool_call', retryable: false }, 422);
   }
   const message = !refused && result.toolCalls?.length ? { tool_calls: result.toolCalls } : {
-    content: refused && markup ? 'I can’t complete that request.' : result.answer || '',
+    content: refused && markup ? 'I can’t complete that request.' : completedChatText(body, result.answer || '', result.finishReason),
     ...(!refused && result.thinking && !hasProviderToolMarkup(result.thinking) ? { thinking: result.thinking } : {}),
   };
   return new Response(`${JSON.stringify({ model: result.model, message, done: true, done_reason: result.finishReason })}\n`, {
@@ -296,6 +301,9 @@ export async function miraChatResponse(body, signal, { recovery = '', references
     const result = await groundLearningAnswer(draft, messages, references, groundedMessages =>
       requestScriptNinja({ ...options, messages: groundedMessages, tools: [] }));
     signal?.throwIfAborted();
+    if (typeof result.message?.content === 'string') {
+      result.message.content = completedChatText(body, result.message.content, result.done_reason);
+    }
     return new Response(`${JSON.stringify(result)}\n`, {status: 200, headers: {
       'Content-Type': 'application/x-ndjson', 'Cache-Control': 'no-cache, no-transform',
       'X-Mira-Provider': 'script-ninja',

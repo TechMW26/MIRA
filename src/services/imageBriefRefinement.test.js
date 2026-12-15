@@ -39,6 +39,26 @@ test('refines the visual idea in an Instagram plan and keeps social copy outside
   }
 });
 
+test('extracts art direction from Markdown headings, inline labels and unlabeled promotional replies', async () => {
+  const caption = 'Some mornings you need coffee for the soul, not just the mug.';
+  const claim = 'Hand-poured · Clean-burning soy wax · Notes of espresso, vanilla & warm caramel';
+  const observed = 'a lit amber jar on a wooden table beside a steaming cup of coffee and scattered coffee beans, warm low morning light, soft linen backdrop, keep the caption separate from the image, no text baked into the photo.';
+  for (const heading of ['**Visual direction for the post:** ', '### Visual direction\n\n', 'Image idea\n', '1. **Visual:** ', 'Visual direction:\n']) {
+    const incoming = `**Caption**\n\n${caption}\n${claim}\n\n**Hashtags**\n#SoyCandles\n\n${heading}${observed}\n\nOne note: the wax type is a placeholder.`;
+    const result = await prepare(request, [plan[0], { role: 'assistant', content: incoming }], async options => {
+      assert.doesNotMatch(options.messages[0].content, /for the soul|soy wax|#SoyCandles|placeholder/i);
+      return { result: '{}' };
+    });
+    assert.equal(result.caption, observed);
+    assert.ok(result.prompt.includes(observed));
+    assert.doesNotMatch(result.prompt, /for the soul|soy wax|#SoyCandles|placeholder/i);
+  }
+  const promoOnly = `${caption}\n\n${claim}\n\nTap the link in bio. #SoyCandles`;
+  const fallback = await prepare(request, [plan[0], { role: 'assistant', content: promoOnly }], async () => ({ result: '{}' }));
+  assert.equal(fallback.caption, 'a cooffe candle');
+  assert.doesNotMatch(fallback.prompt, /for the soul|soy wax|#SoyCandles/i);
+});
+
 test('a named, misspelled deliverable recovers its visual direction across unrelated turns', async () => {
   const unrelated = [
     { role: 'user', content: 'What is ocean salinity?' },
@@ -75,14 +95,33 @@ test('preserves selected plan facts, exact user requirements and current changes
 test('selects one specific visual row in a campaign calendar before making a model request', async () => {
   const history = [
     { role: 'user', content: 'Give me a content calendar with visual ideas for Instagram.' },
-    { role: 'assistant', content: '| Post | Visual |\n| --- | --- |\n| Rose soap | A white rose on slate |\n| Coffee candle | A lit wick beside a demitasse |' },
+    { role: 'assistant', content: '| Post | Visual | Caption |\n| --- | --- | --- |\n| Rose soap | A white rose on slate | Bloom now! |\n| Coffee candle | A lit wick beside a demitasse | Slow mornings! |' },
   ];
   const result = await prepare(named, history, async options => {
     assert.doesNotMatch(options.messages[0].content, /Rose soap|white rose/);
     return { result: '{}' };
   });
   assert.ok(result.prompt.includes('A lit wick beside a demitasse'));
-  assert.doesNotMatch(result.prompt, /Rose soap/);
+  assert.doesNotMatch(result.prompt, /Rose soap|Slow mornings/);
+});
+
+test('an ordinal calendar choice keeps its subject when the visual cell only describes framing', async () => {
+  const history = [
+    { role: 'user', content: 'Give me a content calendar with visual directions for Instagram.' },
+    { role: 'assistant', content: '| Product | Visual | Caption | CTA |\n| --- | --- | --- | --- |\n| Rose soap | In a garden | Fresh roses | Buy now |\n| Coffee candle | Overhead shot beside a demitasse | Slow mornings | Tap here |' },
+  ];
+  const result = await prepare('Draw the second one', history, async () => ({ result: '{}' }));
+  assert.ok(result.prompt.includes('Coffee candle'));
+  assert.ok(result.prompt.includes('Overhead shot beside a demitasse'));
+  assert.doesNotMatch(result.prompt, /Rose soap|Fresh roses|Buy now|Slow mornings|Tap here/);
+});
+
+test('ordinary visual briefs retain a subject above lighting or visual subheadings', async () => {
+  for (const heading of ['Lighting:', 'Visual:']) {
+    const scene = `A basilisk on a rock.\n${heading} side-light its scales.`;
+    const result = await prepare('Draw the above scene', [{ role: 'assistant', content: scene }], async () => ({ result: '{}' }));
+    assert.ok(result.prompt.includes(scene));
+  }
 });
 
 test('explicit image requests and edits bypass planning refinement and a missing choice asks for its source', async () => {

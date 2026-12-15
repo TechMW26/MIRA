@@ -6,7 +6,9 @@ import {GET} from '../../api/health.js';
 import { resolveScriptNinjaModel } from '../../api/_scriptNinja.js';
 import { normalizeModel, getSelectedModel, setSelectedModel } from './modelPreference.js';
 import { MIRA_SELF_REFERENCE } from '../config/miraPersonality.js';
-import { composeMiraSystemPrompt } from '../config/systemPrompt.js';
+import { composeMiraSystemPrompt, MIRA_PLANNING_INSTRUCTION } from '../config/systemPrompt.js';
+import { buildTaskHandoff, extractAgentTaskAnswer, runAgentTask, taskWorkerSystemPrompt } from './agentTask.js';
+import { chatPlanRequest, planTableGuidance, preservePlanTableTitle } from './planTable.js';
 
 async function mocked(fetchImpl, run) {
   const originalFetch = globalThis.fetch;
@@ -130,6 +132,58 @@ test('primary chat allocates a full response budget and preserves the real conve
     if (previousLimit === undefined) delete process.env.SCRIPT_NINJA_MAX_TOKENS;
     else process.env.SCRIPT_NINJA_MAX_TOKENS = previousLimit;
   }
+});
+
+test('ordinary chat and each task phase send the named plan and its assignments with the same grounding rules', async () => {
+  const request = 'Plan an event called Cedar Lantern. Give a table with three rows. Asha brings the seed trays at 09:00 and Malik greets volunteers at noon. Choose the remaining phase.';
+  const table = '| Phase | Owner | Timing |\n|---|---|---|\n| Bring seed trays | Asha | 09:00 |\n| Greet volunteers | Malik | Noon |\n| Close (proposed) | Coordinator (proposed) | 16:00 (proposed) |';
+  const titledTable = 'Cedar Lantern\n\n' + table;
+  const plan = [
+    { title: 'Draft', instruction: 'Draft the rows', tool: 'reason' },
+    { title: 'Check', instruction: 'Check against the brief', tool: 'reason' },
+  ];
+  const phases = [];
+  await mocked(async (_url, options) => {
+    const { messages } = JSON.parse(options.body);
+    assert.ok(messages[0].content.includes(MIRA_PLANNING_INSTRUCTION));
+    assert.ok(messages.at(-1).content.includes(request));
+    if (!phases.length || phases.length >= 3) assert.ok(messages[0].content.includes(planTableGuidance(request)));
+    const content = phases.at(-1) === 'planning' ? JSON.stringify(plan) : table;
+    return Response.json({ choices: [{ message: { content }, finish_reason: 'stop' }] });
+  }, async () => {
+    const chat = (prompt, options = {}) => miraChatResponse({ messages: [{ role: 'user', content: prompt }], ...options });
+    const response = await chat(request);
+    assert.equal(JSON.parse(await response.text()).message.content, titledTable);
+    const handoff = await runAgentTask({
+      ...buildTaskHandoff({ request, history: [] }),
+      generate: async (prompt, options) => {
+        phases.push(options.phase);
+        const response = await chat(prompt, { requestClass: 'task', systemPrompt: taskWorkerSystemPrompt(options) });
+        return JSON.parse(await response.text()).message.content;
+      },
+    });
+    assert.equal(extractAgentTaskAnswer(handoff), titledTable);
+  });
+  assert.deepEqual(phases, ['planning', 'executing', 'executing', 'synthesizing']);
+});
+
+test('plan heading recovery respects formats, source boundaries and incomplete or non-table responses', () => {
+  const prompt = 'Draft a plan for the workshop titled “Field Notes”. Give me a table.';
+  const table = '| Phase | Time |\n|---|---|\n| Setup | Noon |';
+  assert.equal(preservePlanTableTitle(prompt, table), 'Field Notes\n\n' + table);
+  for (const suffix of ['Just the table.', 'CSV table.', 'No title.', 'Return the table and nothing else.']) {
+    assert.equal(preservePlanTableTitle(prompt + ' ' + suffix, table), table);
+  }
+  assert.equal(preservePlanTableTitle(prompt, 'I can’t help with that request.'), 'I can’t help with that request.');
+  assert.equal(preservePlanTableTitle(prompt, '| Phase | Time |'), '| Phase | Time |');
+  for (const separator of ['=== CURRENT REQUEST CONTEXT ===', 'IMPORTANT: The uploaded file content is included below as plain text.', 'Retrieved public records for "garden":']) {
+    const text = 'Plan an event with three phases.';
+    const content = text + '\n\n' + separator + '\n' + prompt;
+    assert.equal(chatPlanRequest([{role:'user', content}]), text);
+    assert.equal(planTableGuidance(chatPlanRequest([{role:'user', content}])), '');
+  }
+  assert.equal(chatPlanRequest({}), '');
+  assert.equal(chatPlanRequest([{role:'user',content:prompt,toolExchange:{}}]), '');
 });
 
 test('native call IDs survive transport and matching results are delivered as tool data', async () => {

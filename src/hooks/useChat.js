@@ -95,7 +95,7 @@ import {
   humanizeAssistantText,
   polishAssistantAnswer,
 } from '../services/responseQuality';
-import { detectDocumentRequest, getDocumentExportSource, recoverDocumentBody, sanitizeDocumentContent } from '../utils/documentContent.js';
+import { detectDocumentRequest, getDocumentExportSource, getIllustratedDocument, recoverDocumentBody, sanitizeDocumentContent } from '../utils/documentContent.js';
 import { diagnosticLog, diagnosticWarn } from '../services/diagnostics.js';
 import { sendDesktopNotification } from '../services/desktopBridge.js';
 import {
@@ -1557,11 +1557,14 @@ export default function useChat() {
           && isAssistantIdentityQuestion(content);
         const imageCapabilityQuestion = !pendingQuestion && !attachments.length && isImageCapabilityQuestion(content);
         const directConversation = simpleGreeting || assistantIdentityQuestion || imageCapabilityQuestion;
+        const illustratedDocument = !attachments.length && !options.webPage && !options.promptContent && !pendingQuestion && !isWorkplaceChat(convId)
+          ? getIllustratedDocument(content, historySource, { userId: user.uid, conversationId: convId }) : null;
+        if (illustratedDocument) { wantsImageGeneration = false; wantsVideoGeneration = false; }
         const requestedDocumentFormat = (wantsImageGeneration || wantsVideoGeneration)
           ? null
           : detectDocumentRequest(routingGoal, textAttachments.length > 0, historySource);
         const documentSource = requestedDocumentFormat && !attachments.length && !options.webPage && !options.promptContent && !pendingQuestion
-          ? getDocumentExportSource(content, historySource) : '';
+          ? illustratedDocument?.body || getDocumentExportSource(content, historySource) : '';
         const shouldThink = shouldUseModelThinking({
           complexity: engineResult.classification?.complexity,
           hasAttachments: attachments.length > 0,
@@ -1590,10 +1593,10 @@ export default function useChat() {
           && Boolean(previousVideoPrompt)
           && isVideoRefinementFollowup(content)
         );
-        if (wantsImageRefinementFollowup) {
+        if (wantsImageRefinementFollowup && !illustratedDocument) {
           wantsImageGeneration = true;
         }
-        if (wantsVideoRefinementFollowup) {
+        if (wantsVideoRefinementFollowup && !illustratedDocument) {
           wantsVideoGeneration = true;
         }
         const wantsMediaGallery = isMediaRequest(routingGoal);
@@ -1630,7 +1633,7 @@ export default function useChat() {
           || shouldUseVisualAnchor
           || EXPLICIT_EXTERNAL_SEARCH_PATTERN.test(content)
         );
-        const hasAuthoritativeContext = definitionScope.localOnly
+        const hasAuthoritativeContext = Boolean(illustratedDocument) || definitionScope.localOnly
           || ((textAttachments.length > 0 || options.webPage) && !explicitlyRequestsExternalSearch);
         const comparison = !researchDeclined && !priorResearch && !activeProjectId && !isWorkplaceChat(convId)
           && !options.taskRequested && !options.webPage && !options.promptContent && !attachments.length
@@ -1992,7 +1995,7 @@ export default function useChat() {
           try {
             const { exportDocument } = await import('../utils/documentExport.js');
             if (!isCurrentRun()) return;
-            await exportDocument(body, requestedDocumentFormat);
+            await exportDocument(body, requestedDocumentFormat, undefined, fields.exportImageUrl);
           } catch (error) {
             exportStatus = 'failed';
             exportError = error?.message || 'The download could not be prepared.';
@@ -2023,8 +2026,13 @@ export default function useChat() {
           }).catch(() => {});
         };
 
+        if (illustratedDocument?.question && !desktopWorkspaceRequest.active) {
+          completedAnswer = illustratedDocument.question;
+          finishReply({ content: completedAnswer, referenceLookup: 'off' });
+          return { answer: completedAnswer };
+        }
         if (documentSource && !desktopWorkspaceRequest.active) {
-          await deliverDocument(documentSource);
+          await deliverDocument(documentSource, illustratedDocument ? { exportImageUrl: illustratedDocument.imageUrl, referenceLookup: 'off' } : {});
           if (!isCurrentRun()) return;
           const summary = documentSource.split('\n', 1)[0];
           await recordTurn(documentSource, summary);

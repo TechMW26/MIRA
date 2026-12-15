@@ -4,6 +4,7 @@ import {
   detectDocumentRequest,
   documentFilename,
   getDocumentExportSource,
+  getIllustratedDocument,
   isDocumentBody,
   recoverDocumentBody,
   sanitizeDocumentContent,
@@ -87,6 +88,7 @@ test('a refusal, download claim, placeholder or host marker cannot become a gene
     '[IMAGE_GEN: market stall]', 'This task is incomplete: 2 of 3 parts failed.',
   ]) assert.equal(isDocumentBody(text), false, text);
   assert.equal(isDocumentBody(plan), true);
+  assert.equal(isDocumentBody('I can’t wait for that first cup. Bring the café home.'), true);
   assert.equal(sanitizeDocumentContent('# Oklahoma orchard\n\nBring 12 crates.'), '# Oklahoma orchard\n\nBring 12 crates.');
 });
 
@@ -141,6 +143,17 @@ test('a post or its approved caption can be exported after illustrating the same
   assert.equal(getDocumentExportSource('Turn this post into a PDF',unrelated),'');
 });
 
+test('exporting an Instagram caption stops at the next labeled section', () => {
+  const caption = 'I can’t wait for that first cup.\n\n#CoffeeCandle';
+  for (const section of ['**Hashtags**', '**Visual direction for the post:**', 'CTA — Shop now']) {
+    const history = [
+      { role: 'user', content: 'Draft a coffee candle Instagram post.' },
+      { role: 'assistant', content: `**Caption**\n\n${caption}\n\n${section}\n\nOther publishing details` },
+    ];
+    assert.equal(getDocumentExportSource('Make a Word document of the caption', history), caption);
+  }
+});
+
 test('a file-only promise triggers one body rewrite and never becomes a successful download', async () => {
   const receipt = 'Your document is ready to download.';
   let calls = 0;
@@ -152,4 +165,55 @@ test('a file-only promise triggers one body rewrite and never becomes a successf
     assert.deepEqual(await recoverDocumentBody(result, () => { calls++; }), { content: result, exportable: false });
   }
   assert.equal(calls, 2);
+});
+
+test('a request for both the post and its saved illustration selects only that same-chat image', () => {
+  const body = '# Coffee candle post\n\nDesign a cream label, amber jar and rust-colored headline.';
+  const pathname = 'generated/tester/chat/123-imageMsg.jpg';
+  const image = { pathname, url: 'https://fixture.public.blob.vercel-storage.com/' + pathname };
+  const history = [
+    { role: 'user', content: 'Write a post for the coffee candle with a design brief.' },
+    { role: 'assistant', content: body },
+    { role: 'user', content: 'Create the coffe candle post imge for instagram !' },
+    { role: 'assistant', id: 'imageMsg', content: '[IMAGE_GEN: A coffee candle]', generatedMedia: { images: [image] } },
+  ];
+  const scope = {userId:'tester',conversationId:'chat'};
+  const request = 'Put this post and the image you just made into a Word document';
+  assert.deepEqual(getIllustratedDocument(request,history,scope), {body,imageUrl:image.url});
+  assert.equal(getIllustratedDocument('Turn this post into a PDF',history,scope), null);
+  assert.equal(getIllustratedDocument('Create a new image for this post',history,scope), null);
+  for (const unavailable of [
+    history.slice(0,2), history.map((m,i)=>i===3?{...m,generatedMedia:null}:m),
+    history.map((m,i)=>i===3?{...m,workspaceHistory:true}:m),
+    history.map((m,i)=>i===2?{...m,content:'Create an image of a different bridge'}:m),
+    history.map((m,i)=>i===2?{...m,content:'Create an image of this dinosaur'}:m),
+    history.map((m,i)=>i===3?{...m,generatedMedia:{images:[{...image,url:'https://example.org/other.jpg'}]}}:m),
+    [...history,{role:'user',content:'What is a lilac?'},{role:'assistant',content:'A flowering shrub.'}],
+  ]) assert.ok(getIllustratedDocument(request,unavailable,scope)?.question);
+  assert.ok(getIllustratedDocument(request,history,{...scope,userId:'another-user'}).question);
+});
+
+test('required image bytes are embedded in Word and PDF, and missing bytes block the download', async (t) => {
+  const { createDocumentBlob } = await import('../utils/documentExport.js');
+  const { default: JSZip } = await import('jszip');
+  const pixel = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGMI2PcBAANgAf/r+W+kAAAAAElFTkSuQmCC';
+  const png = 'data:image/png;base64,' + pixel;
+  const originalImage = globalThis.Image;
+  // Node has no browser decoder. Exercise the real Office/PDF packers with a
+  // tiny image, then exercise failure before either writer can return a file.
+  globalThis.Image = class {
+    naturalWidth = 1;
+    naturalHeight = 1;
+    set src(value) { if (this.onload) queueMicrotask(() => this.onload()); }
+    async decode() {}
+  };
+  t.after(() => { if (originalImage) globalThis.Image = originalImage; else delete globalThis.Image; });
+  const docx = await createDocumentBlob(plan, 'docx', undefined, png);
+  const zip = await JSZip.loadAsync(await docx.arrayBuffer());
+  const [media] = zip.file(/^word\/media\/.+\.png$/);
+  assert.deepEqual(await media.async('nodebuffer'), Buffer.from(pixel,'base64'));
+  const pdf = await createDocumentBlob(plan, 'pdf', undefined, png);
+  assert.match(Buffer.from(await pdf.arrayBuffer()).toString('latin1'), /\/Subtype \/Image/);
+  t.mock.method(globalThis, 'fetch', async () => new Response('', {status:404}));
+  await assert.rejects(createDocumentBlob(plan, 'pdf', undefined, 'https://fixture.invalid/missing.png'), /saved image could not be loaded/i);
 });

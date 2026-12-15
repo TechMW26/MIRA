@@ -88,7 +88,16 @@ function selectedPlanText(text, name, item) {
   if (separator > 0 && table.length > separator + 1) {
     const rows = table.slice(separator + 1);
     const row = item ? rows[item - 1] : rows.find(line => namesSubject(line, name));
-    return row ? [table[separator - 1], row].join('\n') : '';
+    if (!row) return '';
+    const cells = line => line.trim().replace(/^\||\|$/g, '').split('|').map(cell => cell.trim());
+    const values = cells(row);
+    const headers = cells(table[separator - 1]);
+    const titleIndex = headers.findIndex(header => /^(?:(?:post|product|campaign) (?:name|title|subject)|post|product|subject|title|theme|idea|concept)$/i.test(header));
+    const title = values[titleIndex]?.trim() || '';
+    const visualCells = headers.flatMap((header, index) => /\b(?:visual|image|photo|composition|lighting|palette|layout|artwork|on[- ]image)\b/i.test(header)
+      && !/\b(?:social caption|post caption|hashtag|cta)\b/i.test(header) ? [`${header}: ${values[index] || ''}`] : []);
+    if (title && !/^(?:(?:post|day)\s*)?#?\d+$/i.test(title)) visualCells.unshift(`Visual subject: ${title}`);
+    return visualCells.join('\n');
   }
   // Numbered Markdown lists and headings commonly represent the individual
   // posts in a campaign, with unnumbered visual and copy lines underneath.
@@ -109,22 +118,42 @@ function selectedPlanText(text, name, item) {
 
 // A caption or hashtag list belongs to the published post, not the picture.
 // Prefer explicitly labeled art direction in social copy returned by chat.
-function visualExcerpt(text) {
-  // In a standalone art brief the opening line can describe the subject
-  // before a "Lighting:" section. Keep it as part of the scene.
-  if (!/(?:caption|hashtags?|call to action|(?:image|visual|photo)(?:\s*[/&]\s*visual)?\s+(?:suggestion|idea|direction))\s*:/i.test(text)) return text;
+function visualExcerpt(text, socialPost = false) {
+  const primary = /^(?:(?:image|photo|photograph|visual|design)(?:\s*[/&]\s*(?:image|photo|visual|design))?(?:\s+(?:suggestions?|directions?|concepts?|ideas?|brief|subject|descriptions?))?|art direction)(?:\s+for\s+(?:(?:the|this|your)\s+)?(?:social media |instagram )?(?:post|image|photo|poster|campaign))?(?:\s*[:–—]\s*|\s*$)/i;
+  const detail = /^(?:composition|lighting|palette|background|foreground|on[- ]image (?:text|copy)|text overlay)(?:\s*[:–—]\s*|\s*$)/i;
+  const social = /^(?:caption|hashtags?|cta|call to action|posting time|engagement|one note|note|want|would you|let me know)(?:\s|[:–—]|$)/i;
+  function heading(line) {
+    return line.trim().replace(/^(?:#{1,6}\s+|[-*]\s+|\d+[.)]\s*)/, '').replace(/\*\*|__/g, '')
+      .replace(/^\p{Extended_Pictographic}[\uFE0F\s]*/u, '').trim();
+  }
   const lines = text.split('\n');
+  const visualIndex = lines.findIndex(line => primary.test(heading(line)));
+  const hasVisual = visualIndex >= 0;
+  // Preserve prose preceding visual subheadings in an ordinary scene brief.
+  if (!socialPost && !lines.some(line => social.test(heading(line))) && visualIndex > 0) return text;
+  if (!hasVisual) {
+    // Without an identifiable art section, promotional prose cannot supply
+    // product or label facts. The caller still has the user's own subject.
+    if (socialPost || lines.some(line => social.test(heading(line)))) return '';
+    return text;
+  }
   const visual = [];
-  let inVisual = false;
+  let collecting = false;
+  let hasBody = false;
   for (const line of lines) {
-    const heading = line.replace(/^[\s#>*-]+/, '').replace(/\*\*/g, '').trim();
-    if (/^(?:(?:image|photo|visual|design)(?:\s*[/&]\s*(?:image|photo|visual|design))?(?:\s+(?:suggestions?|directions?|concept|ideas?|brief|description))?|art direction|composition|lighting|palette|on[- ]image (?:text|copy)|text overlay)\s*:/i.test(heading)) {
-      inVisual = true;
-      visual.push(line);
-    } else if (/^(?:caption|hashtags?|cta|call to action|posting time|engagement|want\b|would you\b|let me know\b)/i.test(heading)
-      || /^\s*(?:#{1,6}\s+|\*\*[^*]+:\*\*)/.test(line)) {
-      inVisual = false;
-    } else if (inVisual) visual.push(line);
+    const label = heading(line);
+    const match = primary.exec(label) || detail.exec(label);
+    if (match) {
+      collecting = true;
+      const body = label.slice(match[0].length).trim();
+      hasBody = Boolean(body);
+      if (body) visual.push(detail.test(label) ? label : body);
+    } else if (social.test(label) || /^\s*(?:#{1,6}\s+|\*\*[^*]+:\*\*|[-*_]{3,}\s*$)/.test(line) || (!label && hasBody)) {
+      collecting = false;
+    } else if (collecting && label) {
+      visual.push(line.trim());
+      hasBody = true;
+    }
   }
   return visual.join('\n').trim();
 }
@@ -187,7 +216,8 @@ export function resolveImageBrief(userText = '', history = []) {
     if (!dependent && (bare || item || PLAN_REFERENCE.test(userText)) && !(visualPlan || concreteProduct)) break;
     const section = selectedPlanText(reply, name, item);
     if (reply && !section) break;
-    const selection = visualPlan ? visualExcerpt(section) || product : concreteProduct ? product : section;
+    const socialCopy = PLAN.test(ask) && !VISUAL_DETAIL.test(ask);
+    const selection = visualPlan ? visualExcerpt(section, socialCopy) || product || name : concreteProduct ? product : section;
     const userDetail = ask && !ACKNOWLEDGMENT.test(ask) && !BARE_IMAGE_REQUEST.test(ask) ? selectedPlanText(ask, name, item) : '';
     // An ordinary named request is grounded by a matching artwork brief.
     // A dependent turn can carry modifiers but cannot identify a lost subject.

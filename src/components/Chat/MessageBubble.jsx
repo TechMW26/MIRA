@@ -796,7 +796,7 @@ function MessageBubble({ message, learningEnabled = false, precedingMessage, isL
     try {
       const filename = documentFilename(message.content, format);
       const { exportDocument } = await import('../../utils/documentExport.js');
-      await exportDocument(message.content, format, filename);
+      await exportDocument(message.content, format, filename, message.exportImageUrl);
       setDownloadResult({ format, status: 'ready' });
     } catch (error) {
       const failure = error?.message || 'Export failed. Please try again.';
@@ -805,7 +805,7 @@ function MessageBubble({ message, learningEnabled = false, precedingMessage, isL
     } finally {
       setExporting(false);
     }
-  }, [message.content, suggestedExportFormat]);
+  }, [message.content, message.exportImageUrl, suggestedExportFormat]);
 
   const handleRetry = useCallback(() => {
     if (!isUser || typeof onRetry !== 'function') return;
