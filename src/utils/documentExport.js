@@ -304,6 +304,7 @@ function parseMarkdownAdvanced(content) {
           type: `heading${depth}`,
           content: text,
           level: depth,
+          titleCandidate: depth === 1 && parts.length === 1 && /^(?:\*\*[^*]+\*\*|__[^_]+__)$/.test(rawText.trim()),
           id: text.toLowerCase().replace(/[^\w]+/g, '-'),
         });
       } else {
@@ -323,6 +324,7 @@ function parseMarkdownAdvanced(content) {
           type: `heading${token.depth}`,
           content: cleanInlineText(token.text),
           level: token.depth,
+          titleCandidate: token.depth === 1,
           id: token.text.toLowerCase().replace(/[^\w]+/g, '-'),
         });
         break;
@@ -457,29 +459,22 @@ function titleFromFilename(filename = '') {
 }
 
 function getDocumentMeta(sections, filename) {
-  const titleSource = sections.find((section) => section.type === 'heading1')
-    || sections.find((section) => section.type === 'heading2')
-    || sections.find((section) => section.type === 'paragraph');
-  const title = cleanInlineText(titleSource?.content) || titleFromFilename(filename);
-  const subtitleSource = sections.find((section) => section.content && section.content !== title && section.content.length <= 120);
-  const subtitle = subtitleSource?.content && subtitleSource.content !== title ? cleanInlineText(subtitleSource.content) : '';
-  return { title, subtitle };
+  const body = sections.filter(section => section.type !== 'space');
+  const [first, second] = body;
+  const sectionLabel = /^(?:(?:option|idea|variant|version|chapter|phase|step|part|section|day|post)\s+(?:\d+|[a-z]\b|one\b|two\b|three\b)|(?:caption|hashtags?|visual direction)\s*[:–—]?$)/i;
+  const titleSource = first?.titleCandidate && !sectionLabel.test(first.content)
+    && !body.slice(1).some(section => section.titleCandidate) ? first : null;
+  const subtitleMatch = titleSource && /^subtitle\s*:\s*(.+)$/i.exec(second?.content || '');
+  return {
+    title: titleSource?.content || titleFromFilename(filename),
+    subtitle: subtitleMatch?.[1] || '',
+    titleSource,
+    subtitleSource: subtitleMatch ? second : null,
+  };
 }
 
 function getRenderableSections(sections, meta) {
-  let skippedTitle = false;
-  let skippedSubtitle = false;
-  return sections.filter((section) => {
-    if (!skippedTitle && section.content === meta.title && ['heading1', 'heading2', 'paragraph'].includes(section.type)) {
-      skippedTitle = true;
-      return false;
-    }
-    if (meta.subtitle && !skippedSubtitle && section.content === meta.subtitle && ['heading1', 'heading2', 'paragraph'].includes(section.type)) {
-      skippedSubtitle = true;
-      return false;
-    }
-    return section.type !== 'space';
-  });
+  return sections.filter(section => section.type !== 'space' && section !== meta.titleSource && section !== meta.subtitleSource);
 }
 
 function countWords(text = '') {
@@ -773,14 +768,14 @@ async function buildPDF(sections, filename) {
   };
 
   const drawPageChrome = (pageIndex, totalPages) => {
-    if (pageIndex === 1) return;
+    if (meta.titleSource && pageIndex === 1) return;
     doc.setPage(pageIndex);
 
     // Minimal running header: just the document title, lightweight
     doc.setFont('helvetica', 'normal');
     doc.setFontSize(8);
     doc.setTextColor(148, 163, 184);
-    doc.text(meta.title.slice(0, 90), margin, 11);
+    if (meta.titleSource) doc.text(meta.title.slice(0, 90), margin, 11);
     doc.setDrawColor(226, 232, 240);
     doc.setLineWidth(0.2);
     doc.line(margin, 14, pageWidth - margin, 14);
@@ -788,7 +783,8 @@ async function buildPDF(sections, filename) {
     // Footer: page number only, right-aligned. No branding line.
     doc.setFontSize(8);
     doc.setTextColor(148, 163, 184);
-    doc.text(`${pageIndex - 1} / ${Math.max(totalPages - 1, 1)}`, pageWidth - margin, pageHeight - 10, { align: 'right' });
+    const coverPages = meta.titleSource ? 1 : 0;
+    doc.text(`${pageIndex - coverPages} / ${totalPages - coverPages}`, pageWidth - margin, pageHeight - 10, { align: 'right' });
   };
 
   const checkPageBreak = (requiredSpace) => {
@@ -808,8 +804,10 @@ async function buildPDF(sections, filename) {
     }
   };
 
-  drawCover();
-  if (renderSections.length) doc.addPage();
+  if (meta.titleSource) {
+    drawCover();
+    if (renderSections.length) doc.addPage();
+  }
   y = 34;
 
   let chapterNumber = 0;
@@ -1133,7 +1131,7 @@ async function buildDOCX(sections, filename) {
   }
 
   if (renderSections.length) coverParagraphs.push(new Paragraph({ children: [new PageBreak()] }));
-  children.push(...coverParagraphs);
+  if (meta.titleSource) children.push(...coverParagraphs);
 
   for (const section of renderSections) {
     if (section.type === 'heading1') {
@@ -1399,7 +1397,7 @@ async function buildDOCX(sections, filename) {
     description: meta.subtitle || meta.title,
     sections: [
       {
-        headers: { default: header },
+        headers: meta.titleSource ? { default: header } : {},
         footers: { default: footer },
         properties: {
           page: {
@@ -1437,54 +1435,56 @@ async function buildPPTX(sections, filename) {
   pptx.title = meta.title;
   pptx.subject = meta.subtitle || meta.title;
 
-  const titleSlide = pptx.addSlide();
-  const darkTitle = recipe.cover === 'technical';
-  titleSlide.background = { color: darkTitle ? '0F172A' : 'FFFFFF' };
-  if (recipe.cover === 'technical') {
-    for (let x = 0; x <= 13.4; x += 0.6) titleSlide.addShape(pptx.ShapeType.line, { x, y: 0, w: 0, h: 7.5, line: { color: '1E293B', transparency: 40, width: 0.4 } });
-    for (let yLine = 0; yLine <= 7.5; yLine += 0.6) titleSlide.addShape(pptx.ShapeType.line, { x: 0, y: yLine, w: 13.4, h: 0, line: { color: '1E293B', transparency: 40, width: 0.4 } });
-    titleSlide.addShape(pptx.ShapeType.rect, { x: 0.65, y: 1.0, w: 0.9, h: 0.08, fill: { color: accentHex }, line: { color: accentHex } });
-  } else if (recipe.cover === 'data') {
-    titleSlide.addShape(pptx.ShapeType.rect, { x: 0, y: 0, w: 13.34, h: 1.0, fill: { color: primaryHex }, line: { color: primaryHex } });
-    titleSlide.addShape(pptx.ShapeType.rect, { x: 0, y: 1.0, w: 13.34, h: 0.08, fill: { color: accentHex }, line: { color: accentHex } });
-  } else if (recipe.cover === 'gallery') {
-    titleSlide.addShape(pptx.ShapeType.rect, { x: 9.3, y: 0.7, w: 2.3, h: 4.7, fill: { color: primaryHex }, line: { color: primaryHex, transparency: 100 } });
-    titleSlide.addShape(pptx.ShapeType.rect, { x: 10.4, y: 1.6, w: 2.1, h: 4.4, fill: { color: accentHex }, line: { color: accentHex, transparency: 100 } });
-  } else if (recipe.cover === 'briefing') {
-    titleSlide.addShape(pptx.ShapeType.rect, { x: 0, y: 0, w: 0.28, h: 7.5, fill: { color: accentHex }, line: { color: accentHex } });
-  } else {
-    titleSlide.addShape(pptx.ShapeType.rect, { x: 0, y: 0, w: 13.34, h: recipe.cover === 'report' ? 0.22 : 0.08, fill: { color: primaryHex }, line: { color: primaryHex } });
-  }
+  if (meta.titleSource) {
+    const titleSlide = pptx.addSlide();
+    const darkTitle = recipe.cover === 'technical';
+    titleSlide.background = { color: darkTitle ? '0F172A' : 'FFFFFF' };
+    if (recipe.cover === 'technical') {
+      for (let x = 0; x <= 13.4; x += 0.6) titleSlide.addShape(pptx.ShapeType.line, { x, y: 0, w: 0, h: 7.5, line: { color: '1E293B', transparency: 40, width: 0.4 } });
+      for (let yLine = 0; yLine <= 7.5; yLine += 0.6) titleSlide.addShape(pptx.ShapeType.line, { x: 0, y: yLine, w: 13.4, h: 0, line: { color: '1E293B', transparency: 40, width: 0.4 } });
+      titleSlide.addShape(pptx.ShapeType.rect, { x: 0.65, y: 1.0, w: 0.9, h: 0.08, fill: { color: accentHex }, line: { color: accentHex } });
+    } else if (recipe.cover === 'data') {
+      titleSlide.addShape(pptx.ShapeType.rect, { x: 0, y: 0, w: 13.34, h: 1.0, fill: { color: primaryHex }, line: { color: primaryHex } });
+      titleSlide.addShape(pptx.ShapeType.rect, { x: 0, y: 1.0, w: 13.34, h: 0.08, fill: { color: accentHex }, line: { color: accentHex } });
+    } else if (recipe.cover === 'gallery') {
+      titleSlide.addShape(pptx.ShapeType.rect, { x: 9.3, y: 0.7, w: 2.3, h: 4.7, fill: { color: primaryHex }, line: { color: primaryHex, transparency: 100 } });
+      titleSlide.addShape(pptx.ShapeType.rect, { x: 10.4, y: 1.6, w: 2.1, h: 4.4, fill: { color: accentHex }, line: { color: accentHex, transparency: 100 } });
+    } else if (recipe.cover === 'briefing') {
+      titleSlide.addShape(pptx.ShapeType.rect, { x: 0, y: 0, w: 0.28, h: 7.5, fill: { color: accentHex }, line: { color: accentHex } });
+    } else {
+      titleSlide.addShape(pptx.ShapeType.rect, { x: 0, y: 0, w: 13.34, h: recipe.cover === 'report' ? 0.22 : 0.08, fill: { color: primaryHex }, line: { color: primaryHex } });
+    }
 
-  titleSlide.addText(meta.title, {
-    x: 0.7, y: recipe.cover === 'data' ? 1.8 : 2.25, w: 8.9, h: 1.25,
-    fontSize: recipe.titleSize, bold: true, color: darkTitle ? 'F8FAFC' : '0F172A', fit: 'shrink', valign: 'mid',
-    margin: 0,
-  });
-  if (meta.subtitle) {
-    titleSlide.addText(meta.subtitle, {
-      x: 0.7, y: recipe.cover === 'data' ? 3.05 : 3.45, w: 8.7, h: 0.65,
-      fontSize: 17, color: darkTitle ? 'CBD5E1' : '475569', fit: 'shrink', valign: 'top',
+    titleSlide.addText(meta.title, {
+      x: 0.7, y: recipe.cover === 'data' ? 1.8 : 2.25, w: 8.9, h: 1.25,
+      fontSize: recipe.titleSize, bold: true, color: darkTitle ? 'F8FAFC' : '0F172A', fit: 'shrink', valign: 'mid',
+      margin: 0,
+    });
+    if (meta.subtitle) {
+      titleSlide.addText(meta.subtitle, {
+        x: 0.7, y: recipe.cover === 'data' ? 3.05 : 3.45, w: 8.7, h: 0.65,
+        fontSize: 17, color: darkTitle ? 'CBD5E1' : '475569', fit: 'shrink', valign: 'top',
+        margin: 0,
+      });
+    }
+    if (recipe.cover === 'data' || recipe.cover === 'briefing') {
+      const metrics = [
+        ['Sections', profile.stats.headings || 1],
+        ['Tables', profile.stats.tables],
+        ['Visuals', profile.stats.visuals],
+      ];
+      metrics.forEach(([label, value], idx) => {
+        titleSlide.addShape(pptx.ShapeType.rect, { x: 0.7 + idx * 1.7, y: 4.65, w: 1.35, h: 0.58, fill: { color: 'F8FAFC' }, line: { color: 'E2E8F0' } });
+        titleSlide.addText(String(value), { x: 0.86 + idx * 1.7, y: 4.74, w: 0.35, h: 0.18, fontSize: 16, bold: true, color: primaryHex, margin: 0 });
+        titleSlide.addText(label, { x: 1.18 + idx * 1.7, y: 4.78, w: 0.62, h: 0.15, fontSize: 7.5, color: '64748B', margin: 0 });
+      });
+    }
+    titleSlide.addText(generatedDate, {
+      x: 0.7, y: 5.95, w: 8.6, h: 0.25,
+      fontSize: 9.5, color: darkTitle ? '94A3B8' : '94A3B8',
       margin: 0,
     });
   }
-  if (recipe.cover === 'data' || recipe.cover === 'briefing') {
-    const metrics = [
-      ['Sections', profile.stats.headings || 1],
-      ['Tables', profile.stats.tables],
-      ['Visuals', profile.stats.visuals],
-    ];
-    metrics.forEach(([label, value], idx) => {
-      titleSlide.addShape(pptx.ShapeType.rect, { x: 0.7 + idx * 1.7, y: 4.65, w: 1.35, h: 0.58, fill: { color: 'F8FAFC' }, line: { color: 'E2E8F0' } });
-      titleSlide.addText(String(value), { x: 0.86 + idx * 1.7, y: 4.74, w: 0.35, h: 0.18, fontSize: 16, bold: true, color: primaryHex, margin: 0 });
-      titleSlide.addText(label, { x: 1.18 + idx * 1.7, y: 4.78, w: 0.62, h: 0.15, fontSize: 7.5, color: '64748B', margin: 0 });
-    });
-  }
-  titleSlide.addText(generatedDate, {
-    x: 0.7, y: 5.95, w: 8.6, h: 0.25,
-    fontSize: 9.5, color: darkTitle ? '94A3B8' : '94A3B8',
-    margin: 0,
-  });
 
   // Structured content items per slide: { type, text, isBullet, isNumbered, isSubheading }
   let currentSlide = null;

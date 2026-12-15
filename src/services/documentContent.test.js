@@ -217,3 +217,28 @@ test('required image bytes are embedded in Word and PDF, and missing bytes block
   t.mock.method(globalThis, 'fetch', async () => new Response('', {status:404}));
   await assert.rejects(createDocumentBlob(plan, 'pdf', undefined, 'https://fixture.invalid/missing.png'), /saved image could not be loaded/i);
 });
+
+test('untitled post options stay with their captions in Word and PDF, without an invented cover', async () => {
+  const { createDocumentBlob } = await import('../utils/documentExport.js');
+  const { default: JSZip } = await import('jszip');
+  const { getDocument } = await import('pdfjs-dist/legacy/build/pdf.mjs');
+  const order = ['Option 1', 'First light fills the room.', 'Option 2', 'Warm coffee on a slow Sunday.'];
+  const content = '### Option 1\n\n' + order[1] + '\n\n### Option 2\n\n' + order[3];
+  const docx = await createDocumentBlob(content,'docx');
+  const zip = await JSZip.loadAsync(await docx.arrayBuffer());
+  const xml = await zip.file('word/document.xml').async('string');
+  assert.doesNotMatch(xml, /w:type="page"/);
+  function checkOrder(text) {
+    const indices = order.map(value => text.indexOf(value));
+    assert(indices.every((v,i) => v >= 0 && (!i || v > indices[i-1])), 'headings and captions must retain source order');
+    for (const heading of ['Option 1','Option 2']) assert.equal(text.split(heading).length,2);
+  }
+  checkOrder(xml);
+  const pdfBlob = await createDocumentBlob(content,'pdf');
+  const pdf = await getDocument({data:new Uint8Array(await pdfBlob.arrayBuffer()),useSystemFonts:true}).promise;
+  try {
+    assert.equal(pdf.numPages,1);
+    const page = await pdf.getPage(1);
+    checkOrder((await page.getTextContent()).items.map(item=>item.str).join(' '));
+  } finally { await pdf.destroy(); }
+});

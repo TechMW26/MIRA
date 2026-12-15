@@ -43,7 +43,7 @@ test('extracts art direction from Markdown headings, inline labels and unlabeled
   const caption = 'Some mornings you need coffee for the soul, not just the mug.';
   const claim = 'Hand-poured · Clean-burning soy wax · Notes of espresso, vanilla & warm caramel';
   const observed = 'a lit amber jar on a wooden table beside a steaming cup of coffee and scattered coffee beans, warm low morning light, soft linen backdrop, keep the caption separate from the image, no text baked into the photo.';
-  for (const heading of ['**Visual direction for the post:** ', '### Visual direction\n\n', 'Image idea\n', '1. **Visual:** ', 'Visual direction:\n']) {
+  for (const heading of ['**Visual direction for the post:** ', '### Visual direction\n\n', "Image direction (if you're pairing it with a photo): ", '**Suggested photo setup (for a carousel):** ', 'Image idea\n', '1. **Visual:** ', 'Visual direction:\n' ]) {
     const incoming = `**Caption**\n\n${caption}\n${claim}\n\n**Hashtags**\n#SoyCandles\n\n${heading}${observed}\n\nOne note: the wax type is a placeholder.`;
     const result = await prepare(request, [plan[0], { role: 'assistant', content: incoming }], async options => {
       assert.doesNotMatch(options.messages[0].content, /for the soul|soy wax|#SoyCandles|placeholder/i);
@@ -57,6 +57,26 @@ test('extracts art direction from Markdown headings, inline labels and unlabeled
   const fallback = await prepare(request, [plan[0], { role: 'assistant', content: promoOnly }], async () => ({ result: '{}' }));
   assert.equal(fallback.caption, 'a cooffe candle');
   assert.doesNotMatch(fallback.prompt, /for the soul|soy wax|#SoyCandles/i);
+});
+
+test('a shared image idea after numbered caption options is available when the user selects any idea', async () => {
+  const visual = 'a lit candle in a ceramic jar beside a steaming cup of black coffee.';
+  const reply = `Option 1: Morning is better! Buy now.\nOption 2: Smells like success!\nOption 3: A 40-hour burn.\n\nSuggested hashtags: #gifts\n\nImage direction (if you’re pairing it with a photo): ${visual}\n\nWant me to write an on-image text overlay?`;
+  for (const choice of [request, 'Draw the second option']) {
+    const result = await prepare(choice, [plan[0], { role: 'assistant', content: reply }], async () => ({ result: '{}' }));
+    assert.ok(result.prompt.includes(visual));
+    assert.equal(result.caption, visual);
+    assert.doesNotMatch(result.prompt, /40-hour|Buy now|Smells like success|#gifts/);
+  }
+  const separate = 'Option 1, copy only\nGood to the last drop.\nOption 2, blue version\nPhoto direction: A blue candlestick beside a blue car.';
+  const first = await prepare('Draw the first option', [plan[0], { role: 'assistant', content: separate }], async () => ({ result: '{}' }));
+  assert.doesNotMatch(first.prompt, /blue car|last drop/);
+  const second = await prepare('Draw the second option', [plan[0], { role: 'assistant', content: separate }], async () => ({ result: '{}' }));
+  assert.ok(second.prompt.includes('blue candlestick'));
+  const translated = 'Prenez le temps de savourer chaque instant. Le matin devient un moment de douceur.';
+  const fallback = await prepare(request, [plan[0], { role: 'assistant', content: translated }], async () => ({ result: '{}' }));
+  assert.equal(fallback.caption, 'a cooffe candle');
+  assert.doesNotMatch(fallback.prompt, /savourer|douceur/);
 });
 
 test('a named, misspelled deliverable recovers its visual direction across unrelated turns', async () => {

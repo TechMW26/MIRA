@@ -137,7 +137,7 @@ test('primary chat allocates a full response budget and preserves the real conve
 test('ordinary chat and each task phase send the named plan and its assignments with the same grounding rules', async () => {
   const request = 'Plan an event called Cedar Lantern. Give a table with three rows. Asha brings the seed trays at 09:00 and Malik greets volunteers at noon. Choose the remaining phase.';
   const table = '| Phase | Owner | Timing |\n|---|---|---|\n| Bring seed trays | Asha | 09:00 |\n| Greet volunteers | Malik | Noon |\n| Close (proposed) | Coordinator (proposed) | 16:00 (proposed) |';
-  const titledTable = 'Cedar Lantern\n\n' + table;
+  const titledTable = 'Cedar Lantern\n\n' + table.replace('Bring seed trays', 'Asha brings the seed trays').replace('Greet volunteers', 'Malik greets volunteers');
   const plan = [
     { title: 'Draft', instruction: 'Draft the rows', tool: 'reason' },
     { title: 'Check', instruction: 'Check against the brief', tool: 'reason' },

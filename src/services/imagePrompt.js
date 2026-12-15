@@ -101,7 +101,7 @@ function selectedPlanText(text, name, item) {
   }
   // Numbered Markdown lists and headings commonly represent the individual
   // posts in a campaign, with unnumbered visual and copy lines underneath.
-  const itemStart = /^\s*(?:#{1,6}\s*|[-*]\s+)?(?:\*\*)?(?:(?:option|idea|concept|post|day|slide)\s+)?(\d+)\s*(?:[.):|–—-]|\*\*)/im;
+  const itemStart = /^\s*(?:#{1,6}\s*|[-*]\s+)?(?:\*\*)?(?:(?:option|idea|concept|post|day|slide)\s+)?(\d+)\s*(?:[.,):|–—-]|\*\*)/im;
   const sections = [];
   for (const line of lines) {
     const match = line.match(itemStart);
@@ -116,33 +116,35 @@ function selectedPlanText(text, name, item) {
   return item > 1 && /^(?:#{1,6} |\d+[.)] |\|)/m.test(text) ? '' : text;
 }
 
+const VISUAL_HEADING = /^(?:(?:suggested|recommended|proposed|shared|overall)\s+)?(?:(?:image|photo(?:graph)?|visual|design|shot|scene)(?:\s*[/&]\s*(?:image|photo|visual|design|shot))?(?:\s+(?:suggestions?|directions?|concepts?|ideas?|brief|subject|setup|descriptions?))?|art direction)(?:\s+(?:for|to accompany)\s+[^:()–—]{1,45})?(?:\s*\([^()\n]{1,100}\))?(?:\s*[:–—]\s*|\s*$)/i;
+
+function headingText(line) {
+  return line.trim().replace(/^(?:#{1,6}\s+|[-*]\s+|\d+[.)]\s*)/, '').replace(/\*\*|__/g, '')
+    .replace(/^\p{Extended_Pictographic}[\uFE0F\s]*/u, '').trim();
+}
+
 // A caption or hashtag list belongs to the published post, not the picture.
 // Prefer explicitly labeled art direction in social copy returned by chat.
 function visualExcerpt(text, socialPost = false) {
-  const primary = /^(?:(?:image|photo|photograph|visual|design)(?:\s*[/&]\s*(?:image|photo|visual|design))?(?:\s+(?:suggestions?|directions?|concepts?|ideas?|brief|subject|descriptions?))?|art direction)(?:\s+for\s+(?:(?:the|this|your)\s+)?(?:social media |instagram )?(?:post|image|photo|poster|campaign))?(?:\s*[:–—]\s*|\s*$)/i;
   const detail = /^(?:composition|lighting|palette|background|foreground|on[- ]image (?:text|copy)|text overlay)(?:\s*[:–—]\s*|\s*$)/i;
   const social = /^(?:caption|hashtags?|cta|call to action|posting time|engagement|one note|note|want|would you|let me know)(?:\s|[:–—]|$)/i;
-  function heading(line) {
-    return line.trim().replace(/^(?:#{1,6}\s+|[-*]\s+|\d+[.)]\s*)/, '').replace(/\*\*|__/g, '')
-      .replace(/^\p{Extended_Pictographic}[\uFE0F\s]*/u, '').trim();
-  }
   const lines = text.split('\n');
-  const visualIndex = lines.findIndex(line => primary.test(heading(line)));
+  const visualIndex = lines.findIndex(line => VISUAL_HEADING.test(headingText(line)));
   const hasVisual = visualIndex >= 0;
   // Preserve prose preceding visual subheadings in an ordinary scene brief.
-  if (!socialPost && !lines.some(line => social.test(heading(line))) && visualIndex > 0) return text;
+  if (!socialPost && !lines.some(line => social.test(headingText(line))) && visualIndex > 0) return text;
   if (!hasVisual) {
     // Without an identifiable art section, promotional prose cannot supply
     // product or label facts. The caller still has the user's own subject.
-    if (socialPost || lines.some(line => social.test(heading(line)))) return '';
+    if (socialPost || lines.some(line => social.test(headingText(line)))) return '';
     return text;
   }
   const visual = [];
   let collecting = false;
   let hasBody = false;
   for (const line of lines) {
-    const label = heading(line);
-    const match = primary.exec(label) || detail.exec(label);
+    const label = headingText(line);
+    const match = VISUAL_HEADING.exec(label) || detail.exec(label);
     if (match) {
       collecting = true;
       const body = label.slice(match[0].length).trim();
@@ -156,6 +158,16 @@ function visualExcerpt(text, socialPost = false) {
     }
   }
   return visual.join('\n').trim();
+}
+
+// A campaign can place one shared image after all its caption options. A
+// heading inside a different numbered option belongs exclusively to it.
+function sharedSocialDirection(reply) {
+  const lines = reply.split('\n');
+  const footer = lines.findLastIndex(line => /^(?:(?:suggested|recommended)\s+)?hashtags?\b|^(?:shared|overall)\s+(?:visual|photo|image)\b/i.test(headingText(line)));
+  if (footer < 0) return '';
+  const tail = lines.slice(footer);
+  return tail.filter(line => VISUAL_HEADING.test(headingText(line))).length === 1 ? visualExcerpt(tail.join('\n'), true) : '';
 }
 
 export function resolveImageBrief(userText = '', history = []) {
@@ -200,7 +212,8 @@ export function resolveImageBrief(userText = '', history = []) {
     const combined = [ask, reply].join('\n');
     const matchesName = namesSubject(combined, name);
     const numberedIdeas = item && /(?:^|\n)\s*(?:#{1,6}\s*|\*\*)?(?:(?:option|idea|post|day)\s+)?\d+[.)–—:-]/i.test(reply);
-    const visualPlan = ((ARTWORK_BRIEF.test(combined) || PLAN.test(combined)) && VISUAL_DETAIL.test(combined)) || numberedIdeas;
+    const labeledVisual = reply.split('\n').some(line => VISUAL_HEADING.test(headingText(line)));
+    const visualPlan = ((ARTWORK_BRIEF.test(combined) || PLAN.test(combined)) && (VISUAL_DETAIL.test(combined) || labeledVisual)) || numberedIdeas;
     const product = ask.match(/\b(?:post|poster|banner|flyer|artwork|image)\s+(?:for|of|about|featuring|showing)\s+(.+?)(?:[.!?]\s*$|$)/i)?.[1]?.trim();
     const concreteProduct = product && !/^(?:it|this|that|those|these|(?:our|my|the|a) (?:brand|product|idea|campaign|company|client))[.!?\s]*$/i.test(product);
     if (name && !matchesName && !dependent) {
@@ -217,12 +230,18 @@ export function resolveImageBrief(userText = '', history = []) {
     const section = selectedPlanText(reply, name, item);
     if (reply && !section) break;
     const socialCopy = PLAN.test(ask) && !VISUAL_DETAIL.test(ask);
-    const selection = visualPlan ? visualExcerpt(section, socialCopy) || product || name : concreteProduct ? product : section;
+    // A post may offer several caption choices and one shared photo idea
+    // after them. When any idea was requested, a labeled visual is sufficient.
+    let selection = visualPlan ? visualExcerpt(section, socialCopy) : '';
+    if (!selection && socialCopy && section !== reply) selection = sharedSocialDirection(reply);
+    selection ||= product || name || (socialCopy ? '' : section);
     const userDetail = ask && !ACKNOWLEDGMENT.test(ask) && !BARE_IMAGE_REQUEST.test(ask) ? selectedPlanText(ask, name, item) : '';
     // An ordinary named request is grounded by a matching artwork brief.
     // A dependent turn can carry modifiers but cannot identify a lost subject.
     const anchor = name ? matchesName && (visualPlan || concreteProduct) : visualPlan || concreteProduct || (!dependent && reference && (selection || userDetail));
     grounded ||= Boolean(anchor);
+    // A marker-free marketing reply in any language can still use the user's
+    // concrete product without forwarding the promotional body.
     const chunk = [userDetail, selection].filter(Boolean);
     if (userDetail) requirements.unshift(userDetail);
     details.unshift(...chunk);
