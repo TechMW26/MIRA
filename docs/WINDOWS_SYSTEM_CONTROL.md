@@ -5,8 +5,8 @@
 In MIRA Desktop, sign in and open a chat. Switch to the app you want to work in
 and press **Ctrl+Alt+Space**. The panel names the selected application. Type a
 task or choose **Dictate task**, review the transcript, and select **Run task**.
-MIRA hides the panel and checks that the selected window regained focus before
-working. A focus change to another window stops the scoped task. Reopen the
+MIRA returns focus to that specific window, hides the panel, and checks the
+foreground window again before working. A focus change stops the scoped task. Reopen the
 panel to see the result or start a fresh task. The desktop companion shows a
 **Stop control** button during a run. **Ctrl+Alt+Shift+Esc** also stops control
 from another app. The sidebar also opens System control for tasks such

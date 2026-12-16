@@ -152,3 +152,40 @@ func TestWithheldKeyDoesNotReportExecution(t *testing.T) {
 		t.Fatal("pre-input refusal labeled uncertain")
 	}
 }
+
+func TestWindowHandoffRequiresCallingParentForeground(t *testing.T) {
+	owner := state{window: window{PID: 123, ID: "456"}, App: "MIRA.exe"}
+	target := restoreSelection{OwnerWindowID: "456", PID: 789, WindowID: "55", App: "Example.exe"}
+	if !target.belongsToOwner(owner, 123) {
+		t.Fatal("rejected matching foreground owner")
+	}
+	for _, mutate := range []func(*restoreSelection){
+		func(r *restoreSelection) { r.OwnerWindowID = "7" },
+		func(r *restoreSelection) { r.WindowID = "456" },
+		func(r *restoreSelection) { r.WindowID = "" },
+		func(r *restoreSelection) { r.PID = 123 },
+		func(r *restoreSelection) { r.PID = 0 },
+		func(r *restoreSelection) { r.App = "" },
+	} {
+		bad := target
+		mutate(&bad)
+		if bad.belongsToOwner(owner, 123) {
+			t.Fatal("accepted mismatched handoff")
+		}
+	}
+	if target.belongsToOwner(owner, 321) {
+		t.Fatal("accepted unrelated caller")
+	}
+	owner.Protected = true
+	if target.belongsToOwner(owner, 123) {
+		t.Fatal("accepted protected foreground")
+	}
+	// A planner/renderer may never request the one-shot transfer as a native action.
+	d := fixture()
+	for _, statusOnly := range []bool{true, false} {
+		got := process(d, []byte(`{"type":"restore_selected_window","ownerWindowId":"456","pid":789,"windowId":"55","app":"Example.exe"}`), statusOnly)
+		if got.Success || !got.NotExecuted || len(d.inputs) != 0 {
+			t.Fatal("restore exposed via the native action protocol")
+		}
+	}
+}

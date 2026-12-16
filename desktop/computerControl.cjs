@@ -1,5 +1,6 @@
 'use strict';
 const { isSelectedWindow, leavesSelectedWindow } = require('./windowsTarget.cjs');
+const { restoreWindowsTarget } = require('./restoreWindowsTarget.cjs');
 const { createHash, randomUUID } = require('node:crypto');
 const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
@@ -63,7 +64,7 @@ function uncertainInputKey(seen, input) {
   return createHash('sha256').update(JSON.stringify([seen.state.pid, seen.state.windowId, seen.screenHash, input])).digest('base64url');
 }
 
-function createComputerControl({ app, desktopCapturer, screen, dialog, systemPreferences, globalShortcut, windowsShortcut, onSessionChange, onEmergencyStop, runControl, platform = process.platform, now = Date.now }) {
+function createComputerControl({ app, desktopCapturer, screen, dialog, systemPreferences, globalShortcut, windowsShortcut, restoreTarget = restoreWindowsTarget, onSessionChange, onEmergencyStop, runControl, platform = process.platform, now = Date.now }) {
   let session = null;
   let running = false;
   let timer;
@@ -149,28 +150,23 @@ function createComputerControl({ app, desktopCapturer, screen, dialog, systemPre
       }
     }
     const readStatus = () => runControl ? runControl({ type: 'status' }) :
-      exec(helper, ['{"type":"status"}'], { timeout: 12_000, maxBuffer: 100_000, env: nativeEnvironment(), windowsHide: true }).then(r => JSON.parse(r.stdout));
-    if (target) window.hide();
-    let state;
+      exec(helper, ['{"type":"status"}'], { timeout: 12_000, maxBuffer: 100_000, env: nativeEnvironment(), windowsHide: true })
+        .then(r => JSON.parse(r.stdout)).catch(() => { throw new Error('Could not verify the foreground window. Computer control stopped.'); });
+    if (target) {
+      await restoreTarget(app, window, target);
+      assertStarting();
+      window.hide();
+    }
     try {
-      state = await readStatus();
-      // Windows restores the previous foreground asynchronously after hide.
-      for (let attempt = 0; target && !isSelectedWindow(target, state) && attempt < 9; attempt++) {
-        assertStarting();
-        await new Promise(resolve => setTimeout(resolve, 100));
-        state = await readStatus();
-      }
-    } catch {
+      const state = await readStatus();
+      assertStarting();
+      if (target && !isSelectedWindow(target, state)) throw new Error('The selected window lost focus. Switch to it and press Ctrl+Alt+Space again.');
+      if (!state?.success || state.accessibility === false) throw new Error(state?.message || 'Native computer control is unavailable.');
+      if (!globalShortcut.register(shortcut, () => { cancel(); onEmergencyStop?.(); })) throw new Error('Emergency stop shortcut is unavailable.');
+    } catch (error) {
       if (target && generation === startingGeneration && !window.isDestroyed()) window.showInactive();
-      throw new Error('Could not verify the foreground window. Computer control stopped.');
+      throw error;
     }
-    if (target && !isSelectedWindow(target, state)) {
-      if (!window.isDestroyed()) window.showInactive();
-      throw new Error('The selected window did not regain focus. Switch to it and press Ctrl+Alt+Space again.');
-    }
-    assertStarting();
-    if (!state.success || state.accessibility === false) throw new Error(state.message || 'Native computer control is unavailable.');
-    if (!globalShortcut.register(shortcut, () => { cancel(); onEmergencyStop?.(); })) throw new Error('Emergency stop shortcut is unavailable.');
     shortcutRegistered = true;
     session = { id: randomUUID(), goal: goal.trim(), expiresAt: now() + 300_000, steps: 0, observation: null, uncertainInputs: new Set(),
       target, route: target ? null : nativeAppRoute(goal, platform), transport: runControl ? null : createControlTransport(helper, ['--serve']) };

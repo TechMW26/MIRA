@@ -340,21 +340,41 @@ test('standard Windows launch names use native lookup and verify the executable 
   }
 });
 
-test('a shortcut task waits for the selected window and stops if another app takes focus', async t => {
+test('a shortcut task returns focus before hiding the panel and stops if another app takes focus', async t => {
   const events = [];
   const target = { success: true, app: 'notepad.exe', pid: 7, windowId: '101' };
-  const owner = { hide() { events.push('hide'); f.setState(target); }, isDestroyed: () => false };
+  const owner = { hide() { events.push('hide'); }, isDestroyed: () => false };
   const f = await fixture(t, {
     platform: 'win32',
     windowsShortcut: { claim(token, window) { assert.equal(token, 'fixture'); assert.equal(window, owner); return target; } },
+    restoreTarget(_app, window, selection) {
+      assert.equal(window, owner); assert.equal(selection, target);
+      events.push('restore'); f.setState(target);
+    },
     onSessionChange: active => events.push(active),
   });
   const { sessionId, fastApp } = await f.control.handle({ operation: 'begin', goal: 'Open Calculator', targetTicket:'fixture' }, owner);
   assert(sessionId); assert.equal(fastApp, undefined);
-  assert.deepEqual(events, ['hide', true]);
+  assert.deepEqual(events, ['restore', 'hide', true]);
   await assert.rejects(f.control.handle({ operation:'act', sessionId, action:{type:'open_app',name:'Calculator'} }), /leave the selected window/);
   f.setState({ ...target, windowId: '102' });
   await assert.rejects(f.control.handle({ operation:'observe', sessionId }), /lost focus/);
-  assert.deepEqual(events, ['hide', true, false]);
+  assert.deepEqual(events, ['restore', 'hide', true, false]);
   assert.deepEqual(f.inputs, []);
+});
+
+test('failed handback or a subsequent foreground change keeps the panel available and sends no input', async t => {
+  const selection = { success: true, app: 'notepad.exe', pid: 7, windowId: '101' };
+  for (const refused of [true, false]) {
+    const calls = [];
+    const owner = { hide: () => calls.push('hide'), showInactive: () => calls.push('show'), isDestroyed: () => false };
+    const f = await fixture(t, {
+      platform: 'win32', windowsShortcut: { claim: () => selection },
+      restoreTarget() { if (refused) throw new Error('Windows declined to restore the selected window.'); },
+    });
+    await assert.rejects(f.control.handle({ operation: 'begin', goal: 'Type hello', targetTicket: 'fixture' }, owner), /selected window/);
+    assert.deepEqual(calls, refused ? [] : ['hide', 'show']);
+    assert.equal(f.control.busy(), false);
+    assert.deepEqual(f.inputs, []);
+  }
 });

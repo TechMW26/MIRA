@@ -48,6 +48,25 @@ type request struct {
 	Expected      *window `json:"expectedWindow"`
 	ExpectedFocus string  `json:"expectedFocusedTarget"`
 }
+
+// Available only to a one-shot helper launched directly by the foreground Electron owner.
+type restoreSelection struct {
+	OwnerWindowID string `json:"ownerWindowId"`
+	PID           uint32 `json:"pid"`
+	WindowID      string `json:"windowId"`
+	App           string `json:"app"`
+}
+
+func (target restoreSelection) belongsToOwner(owner state, parentPID uint32) bool {
+	return parentPID != 0 && owner.PID == parentPID && !owner.Protected &&
+		owner.ID != "" && owner.ID == target.OwnerWindowID && target.WindowID != "" && target.WindowID != owner.ID &&
+		target.PID != 0 && target.PID != parentPID && target.App != ""
+}
+
+type selectionRestorer interface {
+	restoreSelectedWindow(restoreSelection) result
+}
+
 type controlElement struct {
 	Role      string `json:"role"`
 	Label     string `json:"label"`
@@ -174,6 +193,16 @@ func serve(d desktop, in io.Reader, out io.Writer) {
 }
 func main() {
 	runtime.LockOSThread()
+	if len(os.Args) == 3 && os.Args[1] == "--restore-selected-window" {
+		res := result{NotExecuted: true, Message: "Could not verify the selected Windows window."}
+		var selected restoreSelection
+		restorer, ok := backend.(selectionRestorer)
+		if ok && len(os.Args[2]) <= 2048 && json.Unmarshal([]byte(os.Args[2]), &selected) == nil {
+			res = restorer.restoreSelectedWindow(selected)
+		}
+		json.NewEncoder(os.Stdout).Encode(res)
+		return
+	}
 	if len(os.Args) != 2 {
 		return
 	}

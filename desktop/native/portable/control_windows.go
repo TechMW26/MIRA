@@ -77,10 +77,7 @@ func (windowsDesktop) foreground() (state, error) {
 	}
 	f := frame{point{int(rect.left), int(rect.top)}, int(rect.right - rect.left), int(rect.bottom - rect.top)}
 	s := state{window: window{pid, strconv.FormatUint(uint64(handle), 10), f}, App: app}
-	switch strings.ToLower(app) {
-	case "credentialuibroker.exe", "consent.exe", "logonui.exe", "winlogon.exe":
-		s.Protected = true
-	}
+	s.Protected = credentialProcess(app)
 	var last struct{ size, ticks uint32 }
 	last.size = uint32(unsafe.Sizeof(last))
 	ok, _, _ = user.NewProc("GetLastInputInfo").Call(uintptr(unsafe.Pointer(&last)))
@@ -91,6 +88,59 @@ func (windowsDesktop) foreground() (state, error) {
 	seconds := float64(uint32(ticks)-last.ticks) / 1000 // Windows supplies a wrapping DWORD.
 	s.Idle = &seconds
 	return s, nil
+}
+
+func credentialProcess(app string) bool {
+	switch strings.ToLower(app) {
+	case "credentialuibroker.exe", "consent.exe", "logonui.exe", "winlogon.exe":
+		return true
+	}
+	return false
+}
+
+func (d windowsDesktop) restoreSelectedWindow(target restoreSelection) result {
+	refused := result{NotExecuted: true, Message: "The selected window or MIRA's foreground ownership changed."}
+	owner, err := d.foreground() // Verifies the unlocked default input desktop.
+	if err != nil || !target.belongsToOwner(owner, uint32(os.Getppid())) {
+		return refused
+	}
+	id, err := strconv.ParseUint(target.WindowID, 10, 64)
+	if err != nil || id == 0 || strconv.FormatUint(id, 10) != target.WindowID {
+		return refused
+	}
+	hwnd := uintptr(id)
+	app, err := processName(target.PID)
+	if err != nil || app != target.App || protected.MatchString(app) || credentialProcess(app) {
+		return refused
+	}
+	root, _, _ := user.NewProc("GetAncestor").Call(hwnd, 2) // GA_ROOT
+	visible, _, _ := user.NewProc("IsWindowVisible").Call(hwnd)
+	enabled, _, _ := user.NewProc("IsWindowEnabled").Call(hwnd)
+	iconic, _, _ := user.NewProc("IsIconic").Call(hwnd)
+	fg, _, _ := user.NewProc("GetForegroundWindow").Call()
+	if root != hwnd || visible == 0 || enabled == 0 || iconic != 0 || strconv.FormatUint(uint64(fg), 10) != owner.ID ||
+		processID(fg) != owner.PID || processID(hwnd) != target.PID {
+		return refused
+	}
+	// One normal foreground request. Never synthesize Alt, attach input threads,
+	// launch an app or use a same-name window if Windows rejects activation.
+	ok, _, _ := user.NewProc("SetForegroundWindow").Call(hwnd)
+	if ok == 0 {
+		return result{Message: "Windows declined activation of the selected window."}
+	}
+	for i := 0; i < 25; i++ {
+		current, err := d.foreground()
+		if err == nil {
+			if current.ID == target.WindowID && current.PID == target.PID && current.App == target.App && !current.Protected {
+				return result{Success: true}
+			}
+			if current.ID != owner.ID || current.PID != owner.PID {
+				break
+			}
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	return result{Message: "The selected window did not become foreground."}
 }
 
 // INPUT has an eight-byte prefix and a 32-byte aligned union on both supported Windows architectures.

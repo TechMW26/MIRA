@@ -10,6 +10,7 @@ on:
       - 'desktop/buildComputerControl.cjs'
       - 'desktop/computerControl.cjs'
       - 'desktop/windowsTarget.cjs'
+      - 'desktop/restoreWindowsTarget.cjs'
       - 'desktop/main.cjs'
       - 'desktop/preload.cjs'
       - 'scripts/windows/**'
