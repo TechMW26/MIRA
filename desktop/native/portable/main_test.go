@@ -94,3 +94,61 @@ func TestUncertainActionIsNeverReplayed(t *testing.T) {
 		t.Fatal("uncertain input misclassified")
 	}
 }
+
+type observedDesktop struct {
+	*fakeDesktop
+	observations int
+	private      bool
+	changeWindow bool
+}
+
+func (d *observedDesktop) elements(s state) ([]controlElement, bool) {
+	d.observations++
+	if d.changeWindow {
+		d.s.ID = "second"
+	}
+	return []controlElement{{Role: "Button", Label: "Test fixture", Frame: s.Frame, RuntimeID: "0100"}}, d.private
+}
+func TestAccessibilityObservationIsReadOnlyAndWindowScoped(t *testing.T) {
+	d := &observedDesktop{fakeDesktop: fixture()}
+	observation := `{"type":"ui_elements","expectedWindow":{"pid":7,"windowId":"120","frame":{"x":10,"y":20,"width":600,"height":400}}}`
+	res := process(d, []byte(observation), false)
+	if !res.Success || res.Elements == nil || len(*res.Elements) != 1 || res.PID != 7 || res.ID != "120" || len(d.inputs) != 0 {
+		t.Fatalf("unexpected accessible observation: %+v", res)
+	}
+	for _, bad := range []string{`{"type":"ui_elements"}`, strings.Replace(observation, `"120"`, `"121"`, 1)} {
+		if res := process(d, []byte(bad), false); res.Success || !res.NotExecuted || res.Elements != nil {
+			t.Fatal("accepted missing/mismatched HWND")
+		}
+	}
+	if d.observations != 1 {
+		t.Fatal("traversed an unrelated accessibility tree")
+	}
+	d.private = true
+	res = process(d, []byte(observation), false)
+	if !res.Success || !res.Protected || res.Elements == nil || len(*res.Elements) != 0 {
+		t.Fatal("sensitive controls returned")
+	}
+	d.private = false
+	d.s.App = "cmd.exe"
+	res = process(d, []byte(observation), false)
+	if !res.Success || !res.Protected || res.Elements == nil || len(*res.Elements) != 0 || d.observations != 2 {
+		t.Fatal("protected process traversed")
+	}
+	d.s.App = "editor"
+	d.changeWindow = true
+	if res := process(d, []byte(observation), false); res.Success || res.Elements != nil {
+		t.Fatal("stale window contents returned")
+	}
+	if res := process(d, []byte(observation), true); res.Success {
+		t.Fatal("one-shot mode exposed accessibility")
+	}
+}
+func TestWithheldKeyDoesNotReportExecution(t *testing.T) {
+	d := fixture()
+	d.performError = withheld
+	res := process(d, []byte(`{"type":"type","text":"test","expectedWindow":{"pid":7,"windowId":"120","frame":{"x":10,"y":20,"width":600,"height":400}}}`), false)
+	if res.Success || !res.NotExecuted {
+		t.Fatal("pre-input refusal labeled uncertain")
+	}
+}

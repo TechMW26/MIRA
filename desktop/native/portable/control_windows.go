@@ -169,6 +169,17 @@ func (windowsDesktop) perform(r request, s state) error {
 	if r.Type == "open_app" {
 		return focusInstalled(r.Name)
 	}
+	// Check the focused control immediately before sending keyboard data. A
+	// focus change within the same window can otherwise move a write into a password field.
+	if r.Type == "type" || r.Type == "key" {
+		if len(r.ExpectedFocus) > 256 || !inspectUIA(s, false, r.ExpectedFocus).safe {
+			return withheld
+		}
+		current, err := (windowsDesktop{}).foreground()
+		if err != nil || current.window != s.window {
+			return withheld
+		}
+	}
 	// Held modifiers can turn literal text or clicks into a different action.
 	for _, vk := range []uintptr{0x10, 0x11, 0x12, 0x5b, 0x5c, 1, 2} {
 		if pressed, _, _ := user.NewProc("GetAsyncKeyState").Call(vk); pressed&0x8000 != 0 {
@@ -233,8 +244,15 @@ var findWindow = syscall.NewCallback(func(hwnd, ignored uintptr) uintptr {
 
 func focusInstalled(name string) error {
 	targetProcess = strings.TrimSuffix(strings.ToLower(name), ".exe")
-	if targetProcess == "google chrome" {
+	switch targetProcess {
+	case "google chrome":
 		targetProcess = "chrome"
+	case "microsoft edge":
+		targetProcess = "msedge"
+	case "paint":
+		targetProcess = "mspaint"
+	case "calculator":
+		targetProcess = "calculatorapp"
 	}
 	matchedWindow = 0
 	user.NewProc("EnumWindows").Call(findWindow, 0)

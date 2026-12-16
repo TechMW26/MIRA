@@ -1,0 +1,39 @@
+name: Windows desktop control
+on:
+  workflow_dispatch:
+  push:
+    branches: [codex/agent-platform-foundation]
+    paths:
+      - 'desktop/native/portable/**'
+      - 'desktop/native/portableControl.cjs'
+      - 'desktop/native/controlTransport.cjs'
+      - 'desktop/buildComputerControl.cjs'
+      - 'desktop/computerControl.cjs'
+      - 'scripts/windows/**'
+      - '.github/workflows/windows-control.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.24.x'
+          cache: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Test native protocol
+        working-directory: desktop/native/portable
+        run: go test ./...
+      - name: Build shipped worker
+        run: node -e "require('./desktop/buildComputerControl.cjs')({electronPlatformName:'win32',arch:1}).catch(e=>{console.error(e);process.exit(1)})"
+      - name: Check controls on the interactive Windows desktop
+        run: node scripts/windows/check-control.cjs
