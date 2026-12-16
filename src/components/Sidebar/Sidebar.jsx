@@ -9,7 +9,6 @@ import {
   FolderPlus,
   Folder,
   FolderOpen,
-  LogOut,
   ChevronDown,
   ChevronRight,
   X,
@@ -64,7 +63,7 @@ import {
 } from '../../services/chatHydration.js';
 
 export default function Sidebar({ onSystemControl }) {
-  const { user, logout } = useAuth();
+  const { user } = useAuth();
   const userProfile = useUserProfile();
   const {
     currentConversationId, setCurrentConversationId,
@@ -107,7 +106,6 @@ export default function Sidebar({ onSystemControl }) {
   const [newProjectName, setNewProjectName] = useState('');
   const [activeMenu, setActiveMenu] = useState(null);
   const [contextMenu, setContextMenu] = useState(null);
-  const [showUserMenu, setShowUserMenu] = useState(false);
   const [moveToProjectMenu, setMoveToProjectMenu] = useState(null);
   const [dragOverProjectId, setDragOverProjectId] = useState(null);
   const [pinModal, setPinModal] = useState(null); // { projectId, mode: 'set' | 'verify', onSuccess }
@@ -261,7 +259,7 @@ export default function Sidebar({ onSystemControl }) {
 
   // Close menus on outside click
   useEffect(() => {
-    const handler = () => { setActiveMenu(null); setContextMenu(null); setMoveToProjectMenu(null); setShowUserMenu(false); setProjectMenu(null); };
+    const handler = () => { setActiveMenu(null); setContextMenu(null); setMoveToProjectMenu(null); setProjectMenu(null); };
     window.addEventListener('click', handler);
     return () => window.removeEventListener('click', handler);
   }, []);
@@ -894,7 +892,8 @@ export default function Sidebar({ onSystemControl }) {
           {/* User */}
           <div className="p-3 relative" style={{ borderTop: '1px solid var(--border)' }}>
             <button
-              onClick={(e) => { e.stopPropagation(); setShowUserMenu(!showUserMenu); }}
+              type="button" aria-label="Open settings" aria-haspopup="dialog" title="Settings"
+              onClick={() => { closeNavigation(); setShowSettings(true); }}
               className="flex items-center gap-3 w-full px-2 py-2 rounded-xl transition-all duration-200"
             >
               <UserAvatar profile={userProfile} size={36} />
@@ -902,32 +901,8 @@ export default function Sidebar({ onSystemControl }) {
                 <div className="text-sm font-medium truncate" style={{ color: 'var(--text-primary)' }}>{userProfile.displayName || 'User'}</div>
                 <div className="text-[11px] truncate" style={{ color: 'var(--text-tertiary)' }}>{userProfile.email}</div>
               </div>
+              <Settings size={17} aria-hidden="true" />
             </button>
-            {showUserMenu && (
-              <div className="absolute bottom-full left-3 right-3 mb-2 glass rounded-xl shadow-2xl py-1 z-50 animate-fade-in" onClick={(e) => e.stopPropagation()}>
-                <button
-                  onClick={() => {
-                    setShowUserMenu(false);
-                    setShowSettings(true);
-                  }}
-                  className="flex items-center gap-2.5 w-full px-4 py-2.5 text-sm transition-all rounded-lg"
-                  style={{ color: 'var(--text-secondary)' }}
-                >
-                  <Settings size={14} /> Settings
-                </button>
-                <button
-                  onClick={() => {
-                    stopChatGeneration();
-                    setShowUserMenu(false);
-                    logout();
-                  }}
-                  className="flex items-center gap-2.5 w-full px-4 py-2.5 text-sm transition-all rounded-lg"
-                  style={{ color: 'var(--text-secondary)' }}
-                >
-                  <LogOut size={14} /> Sign out
-                </button>
-              </div>
-            )}
           </div>
         </div>
       </aside>

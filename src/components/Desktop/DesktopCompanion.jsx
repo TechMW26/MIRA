@@ -1,3 +1,4 @@
+import { prepareLegacyMacAccess } from '../../services/desktopPermissions.js';
 import { useEffect, useRef, useState } from 'react';
 import {
   ExternalLink,
@@ -114,6 +115,7 @@ export default function DesktopCompanion() {
     }
     setActivity('connecting');
     setWorkingLabel('Capturing your screen…');
+    await prepareLegacyMacAccess(window.miraDesktop, ['screen-capture']);
     const capture = await window.miraDesktop.captureCompanionScreen();
     setActivity('thinking');
     setWorkingLabel('Reading the visible task…');

@@ -1,16 +1,12 @@
-import { useState, useEffect, useRef, useCallback } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import {
   Camera,
   User,
   Mail,
   Phone,
-  Trash2,
   Save,
   Loader2,
   X,
-  Palette,
-  Bell,
-  Shield,
   ChevronRight,
   Cake,
   UserCircle2,
@@ -18,7 +14,7 @@ import {
   Building2,
 } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
-import { useChatContext } from '../../contexts/ChatContext';
+import { stopChatGeneration } from '../../services/api';
 import TalioConnection from './TalioConnection.jsx';
 import WakeWordSettings from '../Voice/WakeWordSettings';
 import { getUserProfile, updateUserProfile } from '../../services/database';
@@ -53,9 +49,16 @@ export default function SettingsModal({ onClose }) {
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
   const [computerStatus, setComputerStatus] = useState('');
-  const [activeSection, setActiveSection] = useState('profile');
+  const [activeSection, setActiveSection] = useState('account');
   const [photoPreview, setPhotoPreview] = useState(null);
   const fileInputRef = useRef(null);
+  const dialogRef = useRef(null);
+
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    dialog.showModal();
+    return () => dialog.close();
+  }, []);
 
   useEffect(() => {
     if (!user) return;
@@ -135,105 +138,33 @@ export default function SettingsModal({ onClose }) {
     setLearnedPreferences({});
   }
 
-  const sections = [
-    { id: 'profile', label: 'Profile', icon: User },
-    { id: 'appearance', label: 'Appearance', icon: Palette },
-    { id: 'preferences', label: 'Preferences', icon: Bell },
-    { id: 'account', label: 'Account', icon: Shield },
-  ];
-
   return (
-    <div className="fixed inset-0 z-[100] flex items-center justify-center">
-      {/* Backdrop */}
-      <div className="absolute inset-0 backdrop-blur-sm animate-fade-in" style={{ background: 'var(--overlay-bg)' }} onClick={onClose} />
-
-      {/* Modal — full-screen on mobile, wide centered panel on desktop */}
-      <div
-        className="relative z-10 w-full h-full lg:w-[780px] lg:h-[80vh] lg:rounded-2xl overflow-hidden flex flex-col animate-fade-in"
-        style={{ background: 'var(--bg-primary)', border: '1px solid var(--glass-border)', boxShadow: '0 25px 60px var(--glass-shadow)' }}
-      >
-        {/* Header */}
-        <div className="flex items-center justify-between px-5 py-4 lg:hidden" style={{ borderBottom: '1px solid var(--border)' }}>
-          <h2 className="text-lg font-bold" style={{ color: 'var(--text-primary)' }}>Settings</h2>
-          <div className="flex items-center gap-2">
-            <button
-              onClick={handleSave}
-              disabled={saving}
-              className="flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-medium transition-all hover:opacity-90 disabled:opacity-50"
-              style={{ background: 'var(--btn-primary-bg)', color: 'var(--btn-primary-text)' }}
-            >
-              {saving ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />}
-              {saved ? 'Saved' : 'Save'}
-            </button>
-            <button
-              onClick={onClose}
-              className="p-2 rounded-xl transition-all hover:opacity-70"
-              style={{ color: 'var(--text-secondary)' }}
-            >
-              <X size={20} />
-            </button>
-          </div>
-        </div>
-
-        {/* Mobile: horizontal tabs */}
-        <div className="flex gap-1 px-4 pt-3 pb-2 overflow-x-auto scrollbar-none lg:hidden">
-          {sections.map((s) => (
-            <button
-              key={s.id}
-              onClick={() => setActiveSection(s.id)}
-              className="flex items-center gap-2 px-3 py-2 rounded-lg text-sm font-medium whitespace-nowrap transition-all duration-200"
-              style={activeSection === s.id ? { background: 'var(--btn-primary-bg)', color: 'var(--btn-primary-text)' } : { color: 'var(--text-secondary)' }}
-            >
-              <s.icon size={15} />
-              {s.label}
+    <dialog ref={dialogRef} aria-labelledby="mira-settings-title" onCancel={onClose}
+      onClick={event => { if (event.target === event.currentTarget) onClose(); }}
+      className="fixed inset-0 m-auto w-full max-w-full sm:max-w-[620px] max-h-[100dvh] sm:max-h-[85dvh] p-0 sm:rounded-2xl overflow-hidden backdrop:bg-black/60"
+      style={{ background: 'var(--bg-primary)', color: 'var(--text-primary)', border: '1px solid var(--glass-border)' }}>
+      <div className="flex flex-col max-h-[100dvh] sm:max-h-[85dvh]">
+        <header className="flex items-center gap-3 px-5 py-4 border-b border-[var(--border)]">
+          <h2 id="mira-settings-title" className="flex-1 text-lg font-bold">Settings</h2>
+          <button type="button" onClick={handleSave} disabled={saving}
+            className="flex items-center gap-2 px-4 py-2 rounded-xl text-sm disabled:opacity-50"
+            style={{ background: 'var(--btn-primary-bg)', color: 'var(--btn-primary-text)' }}>
+            {saving ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />}
+            {saved ? 'Saved' : 'Save'}
+          </button>
+          <button type="button" onClick={onClose} aria-label="Close settings" className="p-2"><X size={19} /></button>
+        </header>
+        <nav aria-label="Settings sections" className="flex gap-2 px-5 pt-3">
+          {[['account', 'Account'], ['preferences', 'Preferences']].map(([id, label]) => (
+            <button key={id} type="button" aria-pressed={activeSection === id} onClick={() => setActiveSection(id)}
+              className="rounded-lg px-3 py-2 text-sm" style={{ background: activeSection === id ? 'var(--hover-bg)' : 'transparent' }}>
+              {label}
             </button>
           ))}
-        </div>
-
-        {/* Desktop: sidebar + content layout */}
-        <div className="flex-1 flex min-h-0">
-          {/* Sidebar nav (desktop only) */}
-          <div className="hidden lg:flex flex-col w-[200px] flex-shrink-0 py-4 px-3 gap-1" style={{ borderRight: '1px solid var(--border)' }}>
-            <div className="flex items-center justify-between px-2 mb-4">
-              <h2 className="text-base font-bold" style={{ color: 'var(--text-primary)' }}>Settings</h2>
-              <button
-                onClick={onClose}
-                className="p-1.5 rounded-lg transition-all hover:opacity-70"
-                style={{ color: 'var(--text-tertiary)' }}
-              >
-                <X size={16} />
-              </button>
-            </div>
-            {sections.map((s) => (
-              <button
-                key={s.id}
-                onClick={() => setActiveSection(s.id)}
-                className="flex items-center gap-2.5 w-full px-3 py-2.5 rounded-xl text-sm font-medium text-left transition-all duration-200"
-                style={activeSection === s.id ? { background: 'var(--hover-bg)', color: 'var(--text-primary)' } : { color: 'var(--text-secondary)' }}
-              >
-                <s.icon size={16} />
-                {s.label}
-              </button>
-            ))}
-
-            {/* Save button at bottom of sidebar */}
-            <div className="mt-auto pt-4">
-              <button
-                onClick={handleSave}
-                disabled={saving}
-                className="flex items-center justify-center gap-2 w-full px-4 py-2.5 rounded-xl text-sm font-medium transition-all hover:opacity-90 disabled:opacity-50"
-                style={{ background: 'var(--btn-primary-bg)', color: 'var(--btn-primary-text)' }}
-              >
-                {saving ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />}
-                {saved ? 'Saved' : 'Save'}
-              </button>
-            </div>
-          </div>
-
-          {/* Scrollable content */}
-          <div className="flex-1 overflow-y-auto px-5 lg:px-8 py-4 lg:py-6">
+        </nav>
+        <div key={activeSection} className="min-h-0 overflow-y-auto px-5 py-4 space-y-4">
         {/* Profile section */}
-        {activeSection === 'profile' && (
+        {activeSection === 'account' && (
           <div className="space-y-6 animate-fade-in">
             {/* Photo */}
             <div className="flex flex-col items-center gap-4">
@@ -248,6 +179,7 @@ export default function SettingsModal({ onClose }) {
                   )}
                 </div>
                 <button
+                  aria-label="Change profile photo"
                   onClick={() => fileInputRef.current?.click()}
                   className="absolute -bottom-2 -right-2 w-9 h-9 rounded-xl flex items-center justify-center transition-all hover:scale-110"
                   style={{ background: 'var(--btn-primary-bg)', color: 'var(--btn-primary-text)' }}
@@ -267,77 +199,37 @@ export default function SettingsModal({ onClose }) {
             {/* Fields */}
             <div className="space-y-4">
               <FormField icon={User} label="Display Name" value={profile.displayName} onChange={(v) => setProfile((p) => ({ ...p, displayName: v }))} placeholder="Your name" />
-              <FormField icon={Building2} label="Company" value={profile.company} onChange={(v) => setProfile((p) => ({ ...p, company: v.slice(0, 120) }))} placeholder="Optional company or organization" />
               <FormField icon={Mail} label="Email" value={profile.email} disabled note="Email cannot be changed" />
-              <FormField icon={Phone} label="Phone Number" value={profile.phone} onChange={(v) => setProfile((p) => ({ ...p, phone: v }))} placeholder="+1 234 567 890" type="tel" />
-              <div className="grid grid-cols-2 gap-3">
-                <FormField icon={Cake} label="Age" value={profile.age} onChange={(v) => setProfile((p) => ({ ...p, age: v.replace(/[^0-9]/g, '').slice(0, 3) }))} placeholder="e.g. 24" type="text" />
-                <SelectField icon={UserCircle2} label="Gender" value={profile.gender} onChange={(v) => setProfile((p) => ({ ...p, gender: v }))} options={[
-                  { value: '', label: 'Prefer not to say' },
-                  { value: 'female', label: 'Female' },
-                  { value: 'male', label: 'Male' },
-                  { value: 'non-binary', label: 'Non-binary' },
-                  { value: 'other', label: 'Other' },
-                ]} />
-              </div>
-              <div>
-                <label className="block text-xs font-medium mb-1.5 tracking-wide uppercase" style={{ color: 'var(--text-tertiary)' }}>Bio</label>
-                <textarea
-                  value={profile.bio}
-                  onChange={(e) => setProfile((p) => ({ ...p, bio: e.target.value }))}
-                  placeholder="Tell MIRA a bit about yourself..."
-                  rows={3}
-                  className="w-full glass-input rounded-xl px-4 py-3 text-sm outline-none transition-all duration-200 focus:ring-1 focus:ring-[var(--border)] resize-none"
-                  style={{ color: 'var(--text-primary)' }}
-                  maxLength={300}
-                />
-                <span className="text-[11px] mt-1 block" style={{ color: 'var(--text-tertiary)' }}>{profile.bio.length}/300</span>
-              </div>
-            </div>
-          </div>
-        )}
-
-        {/* Appearance section */}
-        {activeSection === 'appearance' && (
-          <div className="space-y-6 animate-fade-in">
-            <div className="glass-subtle rounded-2xl p-5 space-y-4">
-              <h3 className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>Text Size</h3>
-              <div className="flex gap-2">
-                {['small', 'medium', 'large'].map((size) => (
-                  <button
-                    key={size}
-                    onClick={() => setPreferences((p) => ({ ...p, fontSize: size }))}
-                    className={`flex-1 py-2.5 rounded-xl text-sm font-medium capitalize transition-all duration-200 ${
-                      preferences.fontSize === size
-                        ? ''
-                        : ''
-                    }`}
-                    style={preferences.fontSize === size ? { background: 'var(--btn-primary-bg)', color: 'var(--btn-primary-text)' } : { color: 'var(--text-secondary)', background: 'var(--glass-bg)', border: '1px solid var(--glass-border)' }}
-                  >
-                    {size}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div className="glass-subtle rounded-2xl p-5 space-y-4">
-              <h3 className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>Code Theme</h3>
-              <div className="flex gap-2">
-                {['auto', 'dark', 'light'].map((ct) => (
-                  <button
-                    key={ct}
-                    onClick={() => setPreferences((p) => ({ ...p, codeTheme: ct }))}
-                    className={`flex-1 py-2.5 rounded-xl text-sm font-medium capitalize transition-all duration-200 ${
-                      preferences.codeTheme === ct
-                        ? ''
-                        : ''
-                    }`}
-                    style={preferences.codeTheme === ct ? { background: 'var(--btn-primary-bg)', color: 'var(--btn-primary-text)' } : { color: 'var(--text-secondary)', background: 'var(--glass-bg)', border: '1px solid var(--glass-border)' }}
-                  >
-                    {ct}
-                  </button>
-                ))}
-              </div>
+              <details>
+                <summary className="cursor-pointer text-sm font-semibold py-2">More profile details</summary>
+                <div className="space-y-4 pt-3">
+                  <FormField icon={Building2} label="Company" value={profile.company} onChange={(v) => setProfile((p) => ({ ...p, company: v.slice(0, 120) }))} placeholder="Optional company or organization" />
+                  <FormField icon={Phone} label="Phone Number" value={profile.phone} onChange={(v) => setProfile((p) => ({ ...p, phone: v }))} placeholder="+1 234 567 890" type="tel" />
+                  <div className="grid grid-cols-2 gap-3">
+                    <FormField icon={Cake} label="Age" value={profile.age} onChange={(v) => setProfile((p) => ({ ...p, age: v.replace(/[^0-9]/g, '').slice(0, 3) }))} placeholder="e.g. 24" type="text" />
+                    <SelectField icon={UserCircle2} label="Gender" value={profile.gender} onChange={(v) => setProfile((p) => ({ ...p, gender: v }))} options={[
+                      { value: '', label: 'Prefer not to say' },
+                      { value: 'female', label: 'Female' },
+                      { value: 'male', label: 'Male' },
+                      { value: 'non-binary', label: 'Non-binary' },
+                      { value: 'other', label: 'Other' },
+                    ]} />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium mb-1.5 tracking-wide uppercase" style={{ color: 'var(--text-tertiary)' }}>Bio</label>
+                    <textarea
+                      value={profile.bio}
+                      onChange={(e) => setProfile((p) => ({ ...p, bio: e.target.value }))}
+                      placeholder="Tell MIRA a bit about yourself..."
+                      rows={3}
+                      className="w-full glass-input rounded-xl px-4 py-3 text-sm outline-none transition-all duration-200 focus:ring-1 focus:ring-[var(--border)] resize-none"
+                      style={{ color: 'var(--text-primary)' }}
+                      maxLength={300}
+                    />
+                    <span className="text-[11px] mt-1 block" style={{ color: 'var(--text-tertiary)' }}>{profile.bio.length}/300</span>
+                  </div>
+                </div>
+              </details>
             </div>
           </div>
         )}
@@ -367,50 +259,98 @@ export default function SettingsModal({ onClose }) {
             </div>
 
             <ToggleRow label="Stream responses" desc="Show AI responses as they generate" value={preferences.streamResponses} onChange={(v) => setPreferences((p) => ({ ...p, streamResponses: v }))} />
-            <div className="glass-subtle rounded-2xl p-5 space-y-3">
-              <label htmlFor="mira-voice" className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>Mira voice</label>
-              <select id="mira-voice" value={preferences.voiceId || DEFAULT_MIRA_VOICE_ID} onChange={event => setPreferences(p => ({ ...p, voiceId: event.target.value }))} className="w-full p-3 rounded-xl text-sm" style={{ background: 'var(--glass-bg)', color: 'var(--text-primary)', border: '1px solid var(--glass-border)' }}>
-                {MIRA_VOICE_IDS.map((id, index) => <option key={id} value={id}>{['Alisha', 'Natasha', 'Sia', 'Sreeja', 'Anushka', 'Varsha'][index]}</option>)}
-              </select>
-              <p className="text-xs" style={{ color: 'var(--text-tertiary)' }}>Expressive ElevenLabs V4 when configured by this deployment. Mira remembers your current English or Hindi preference and switches when you do.</p>
-            </div>
-            <WakeWordSettings />
-            {window.miraDesktop?.capabilities?.includes('computer.control') && <div className="glass-subtle rounded-2xl p-5 space-y-3">
-              <h3 className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>Computer control</h3>
-              <p className="text-xs" style={{ color: 'var(--text-tertiary)' }}>Only runs tasks you request. Screen captures go to the configured vision provider. {window.miraDesktop.platform === 'darwin' ? 'Command + Shift + Escape' : 'Ctrl + Alt + Shift + Escape'} stops a running task.</p>
-              <button type="button" className="px-3 py-2 rounded-xl text-xs" style={{ border: '1px solid var(--glass-border)' }} onClick={async () => {
-                try {
-                  const result = await window.miraDesktop.invokeTool({ name: 'computer.control', arguments: { operation: 'revoke' } });
-                  setComputerStatus(result?.ok ? 'Stopped. Approval is required again before the next computer task.' : result?.error || 'Could not revoke computer control.');
-                } catch { setComputerStatus('Could not revoke computer control.'); }
-              }}>Stop and revoke approval</button>
-              {computerStatus && <p role="status" className="text-xs">{computerStatus}</p>}
-            </div>}
-            <ToggleRow label="Adaptive learning" desc="Learn from eligible replies in your private chats each day and remember your response-style feedback on this device" value={preferences.adaptiveLearning} onChange={(v) => setPreferences((p) => ({ ...p, adaptiveLearning: v }))} />
-            <div className="glass-subtle rounded-2xl p-5">
-              <div className="flex items-start justify-between gap-4">
-                <div className="flex gap-3">
-                  <Brain size={18} className="mt-0.5 flex-shrink-0" style={{ color: 'var(--hud-cyan-bright)' }} />
-                  <div>
-                    <h3 className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>Learned response preferences</h3>
-                    <p className="text-xs mt-1" style={{ color: 'var(--text-tertiary)' }}>
-                      {Object.keys(learnedPreferences).length
-                        ? Object.values(learnedPreferences).map((entry) => entry?.value).filter(Boolean).join(' · ')
-                        : 'No explicit response feedback learned yet.'}
-                    </p>
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={handleClearLearnedPreferences}
-                  disabled={!Object.keys(learnedPreferences).length}
-                  className="px-3 py-1.5 rounded-lg text-xs font-medium disabled:opacity-40"
-                  style={{ color: 'var(--text-secondary)', border: '1px solid var(--border)' }}
-                >
-                  Clear
-                </button>
+            <details className="space-y-3">
+              <summary className="cursor-pointer text-sm font-semibold py-2">Voice</summary>
+              <div className="glass-subtle rounded-2xl p-5 space-y-3">
+                <label htmlFor="mira-voice" className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>Mira voice</label>
+                <select id="mira-voice" value={preferences.voiceId || DEFAULT_MIRA_VOICE_ID} onChange={event => setPreferences(p => ({ ...p, voiceId: event.target.value }))} className="w-full p-3 rounded-xl text-sm" style={{ background: 'var(--glass-bg)', color: 'var(--text-primary)', border: '1px solid var(--glass-border)' }}>
+                  {MIRA_VOICE_IDS.map((id, index) => <option key={id} value={id}>{['Alisha', 'Natasha', 'Sia', 'Sreeja', 'Anushka', 'Varsha'][index]}</option>)}
+                </select>
+                <p className="text-xs" style={{ color: 'var(--text-tertiary)' }}>Choose the voice you hear in conversations.</p>
               </div>
-            </div>
+              <WakeWordSettings />
+            </details>
+            <details className="space-y-3">
+              <summary className="cursor-pointer text-sm font-semibold py-2">Privacy and learning</summary>
+              {window.miraDesktop?.capabilities?.includes('computer.control') && <div className="glass-subtle rounded-2xl p-5 space-y-3">
+                <h3 className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>Computer control</h3>
+                <p className="text-xs" style={{ color: 'var(--text-tertiary)' }}>Only runs tasks you request. Screen captures go to the configured vision provider. {window.miraDesktop.platform === 'darwin' ? 'Command + Shift + Escape' : 'Ctrl + Alt + Shift + Escape'} stops a running task.</p>
+                <button type="button" className="px-3 py-2 rounded-xl text-xs" style={{ border: '1px solid var(--glass-border)' }} onClick={async () => {
+                  try {
+                    const result = await window.miraDesktop.invokeTool({ name: 'computer.control', arguments: { operation: 'revoke' } });
+                    setComputerStatus(result?.ok ? 'Stopped. Approval is required again before the next computer task.' : result?.error || 'Could not revoke computer control.');
+                  } catch { setComputerStatus('Could not revoke computer control.'); }
+                }}>Stop and revoke approval</button>
+                {computerStatus && <p role="status" className="text-xs">{computerStatus}</p>}
+              </div>}
+              <ToggleRow label="Adaptive learning" desc="Learn from eligible replies in your private chats each day and remember your response-style feedback on this device" value={preferences.adaptiveLearning} onChange={(v) => setPreferences((p) => ({ ...p, adaptiveLearning: v }))} />
+              <div className="glass-subtle rounded-2xl p-5">
+                <div className="flex items-start justify-between gap-4">
+                  <div className="flex gap-3">
+                    <Brain size={18} className="mt-0.5 flex-shrink-0" style={{ color: 'var(--hud-cyan-bright)' }} />
+                    <div>
+                      <h3 className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>Learned response preferences</h3>
+                      <p className="text-xs mt-1" style={{ color: 'var(--text-tertiary)' }}>
+                        {Object.keys(learnedPreferences).length
+                          ? Object.values(learnedPreferences).map((entry) => entry?.value).filter(Boolean).join(' · ')
+                          : 'No explicit response feedback learned yet.'}
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleClearLearnedPreferences}
+                    disabled={!Object.keys(learnedPreferences).length}
+                    className="px-3 py-1.5 rounded-lg text-xs font-medium disabled:opacity-40"
+                    style={{ color: 'var(--text-secondary)', border: '1px solid var(--border)' }}
+                  >
+                    Clear
+                  </button>
+                </div>
+              </div>
+            </details>
+            <details className="space-y-3">
+              <summary className="cursor-pointer text-sm font-semibold py-2">Appearance</summary>
+              <div className="glass-subtle rounded-2xl p-5 space-y-4">
+                <h3 className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>Text Size</h3>
+                <div className="flex gap-2">
+                  {['small', 'medium', 'large'].map((size) => (
+                    <button
+                      key={size}
+                      onClick={() => setPreferences((p) => ({ ...p, fontSize: size }))}
+                      className={`flex-1 py-2.5 rounded-xl text-sm font-medium capitalize transition-all duration-200 ${
+                        preferences.fontSize === size
+                          ? ''
+                          : ''
+                      }`}
+                      style={preferences.fontSize === size ? { background: 'var(--btn-primary-bg)', color: 'var(--btn-primary-text)' } : { color: 'var(--text-secondary)', background: 'var(--glass-bg)', border: '1px solid var(--glass-border)' }}
+                    >
+                      {size}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="glass-subtle rounded-2xl p-5 space-y-4">
+                <h3 className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>Code Theme</h3>
+                <div className="flex gap-2">
+                  {['auto', 'dark', 'light'].map((ct) => (
+                    <button
+                      key={ct}
+                      onClick={() => setPreferences((p) => ({ ...p, codeTheme: ct }))}
+                      className={`flex-1 py-2.5 rounded-xl text-sm font-medium capitalize transition-all duration-200 ${
+                        preferences.codeTheme === ct
+                          ? ''
+                          : ''
+                      }`}
+                      style={preferences.codeTheme === ct ? { background: 'var(--btn-primary-bg)', color: 'var(--btn-primary-text)' } : { color: 'var(--text-secondary)', background: 'var(--glass-bg)', border: '1px solid var(--glass-border)' }}
+                    >
+                      {ct}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </details>
             <ToggleRow label="Notifications" desc="Get notified when AI finishes long tasks" value={preferences.notifications} onChange={(v) => setPreferences((p) => ({ ...p, notifications: v }))} />
           </div>
         )}
@@ -424,14 +364,13 @@ export default function SettingsModal({ onClose }) {
               <div className="space-y-2">
                 <InfoRow label="Email" value={profile.email} />
                 <InfoRow label="User ID" value={user?.uid} />
-                <InfoRow label="Member since" value={new Date().toLocaleDateString()} />
+                {user?.metadata?.creationTime && <InfoRow label="Member since" value={new Date(user.metadata.creationTime).toLocaleDateString()} />}
               </div>
             </div>
 
             <div className="glass-subtle rounded-2xl p-5">
-              <h3 className="text-sm font-semibold mb-3" style={{ color: 'var(--text-primary)' }}>Danger Zone</h3>
               <button
-                onClick={() => { logout(); onClose(); }}
+                onClick={() => { stopChatGeneration(); logout(); onClose(); }}
                 className="w-full flex items-center justify-between px-4 py-3 rounded-xl text-sm font-medium text-red-400 transition-all hover:bg-red-500/10"
                 style={{ border: '1px solid rgba(239,68,68,0.2)' }}
               >
@@ -442,9 +381,8 @@ export default function SettingsModal({ onClose }) {
           </div>
         )}
         </div>
-        </div>
       </div>
-    </div>
+    </dialog>
   );
 }
 
@@ -504,8 +442,9 @@ function ToggleRow({ label, desc, value, onChange }) {
         <div className="text-xs mt-0.5" style={{ color: 'var(--text-tertiary)' }}>{desc}</div>
       </div>
       <button
+        type="button" aria-pressed={value} aria-label={label}
         onClick={() => onChange(!value)}
-        className="relative w-11 h-6 rounded-full transition-all duration-300"
+        className="relative shrink-0 w-11 h-6 rounded-full transition-all duration-300"
         style={{ background: value ? 'var(--btn-primary-bg)' : 'var(--bg-tertiary)', border: value ? 'none' : '1px solid var(--glass-border)' }}
       >
         <span

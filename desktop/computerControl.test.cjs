@@ -40,13 +40,59 @@ async function fixture(t, overrides = {}) {
 
 test('native control requires approval and OS grants before any screen capture', async t => {
   const f = await fixture(t, { systemPreferences: { isTrustedAccessibilityClient: () => false, getMediaAccessStatus: () => 'granted' } });
-  await assert.rejects(f.begin(), /Accessibility and Screen Recording/);
+  await assert.rejects(f.begin(), /Allow Accessibility/);
   assert.equal(f.inputs.length, 0);
 });
 test('native control refuses denied application consent', async t => {
   const f = await fixture(t, { dialog: { showMessageBox: async () => ({ response: 0 }) } });
   await assert.rejects(f.begin(), /not approved/);
 });
+test('macOS requests only missing task permissions after consent and rechecks the result', async t => {
+  const events = [];
+  let allowed = false;
+  const f = await fixture(t, {
+    systemPreferences: { isTrustedAccessibilityClient: () => true, getMediaAccessStatus: () => allowed ? 'granted' : 'denied' },
+    dialog: { showMessageBox: async () => { events.push('consent'); return { response: 1 }; } },
+    requestSystemPermission: async key => { events.push(key); },
+  });
+  await assert.rejects(f.begin(), /Allow Screen Recording/);
+  assert.deepEqual(events, ['consent', 'screen-capture']);
+  assert.deepEqual(f.inputs, []);
+  allowed = true;
+  assert.equal((await f.begin()).success, true);
+  assert.deepEqual(events, ['consent', 'screen-capture']);
+});
+
+test('a verified native app launch needs no screen access until visual observation', async t => {
+  const prompts = [];
+  const f = await fixture(t, {
+    systemPreferences: { isTrustedAccessibilityClient: () => true, getMediaAccessStatus: () => 'denied' },
+    requestSystemPermission: async key => prompts.push(key),
+  });
+  const { sessionId, fastApp } = await f.control.handle({ operation: 'begin', goal: 'Open Calculator' });
+  assert.equal(fastApp, 'Calculator');
+  assert.equal((await f.control.handle({ operation: 'fast', sessionId })).done, true);
+  assert.deepEqual(prompts, []);
+  await assert.rejects(f.control.handle({ operation: 'observe', sessionId }), /Screen Recording/);
+  assert.deepEqual(prompts, ['screen-capture']);
+});
+
+test('declining control consent prevents OS prompts and cancellation stops subsequent requests', async t => {
+  const pending = deferred(), asked = deferred(), requests = [];
+  const settings = { isTrustedAccessibilityClient: () => false, getMediaAccessStatus: () => 'denied' };
+  const blocked = await fixture(t, { systemPreferences: settings, dialog: { showMessageBox: async () => ({response: 0}) }, requestSystemPermission: () => assert.fail() });
+  await assert.rejects(blocked.begin(), /not approved/);
+  const f = await fixture(t, { systemPreferences: settings, requestSystemPermission: async key => {
+    requests.push(key); asked.resolve(); await pending.promise;
+  } });
+  const result = f.begin();
+  await asked.promise;
+  f.control.cancel();
+  pending.resolve();
+  await assert.rejects(result, /stopped/);
+  assert.deepEqual(requests, ['accessibility']);
+});
+
 test('fresh grounded input consumes the observation and needs new verification', async t => {
   const f = await fixture(t), { sessionId } = await f.begin();
   const observation = await f.control.handle({ operation: 'observe', sessionId });

@@ -1,12 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import { Mic, Monitor, X } from 'lucide-react';
 import { runComputerTask } from '../../services/computerTask.js';
-import { getDesktopPermissionStatus, isDesktopPermissionGranted, requestDesktopPermission } from '../../services/desktopBridge.js';
-import { getDesktopPermissionSequence } from '../../services/desktopPermissions.js';
 import './SystemControlPanel.css';
 import { startMiraConversationRecognition } from '../../services/desktopConversationRecognition.js';
 import { desktopWake } from '../../services/desktopWakeController.js';
-import WakeWordSettings from '../Voice/WakeWordSettings';
 
 export default function SystemControlPanel({ onClose, target, shortcutReady }) {
   const bridge = window.miraDesktop;
@@ -20,29 +17,19 @@ export default function SystemControlPanel({ onClose, target, shortcutReady }) {
   const [goal, setGoal] = useState('');
   const [working, setWorking] = useState(false);
   const [feedback, setFeedback] = useState('');
-  const [permissions, setPermissions] = useState({});
-  const [requesting, setRequesting] = useState('');
   const supported = bridge.capabilities?.includes('computer.control');
   const shortcut = bridge.platform === 'darwin' ? '⌘ Shift Esc' : 'Ctrl Alt Shift Esc';
 
   useEffect(() => {
     const modal = dialog.current;
     modal.showModal();
-    let mounted = true;
-    const refresh = () => getDesktopPermissionStatus().then(result => {
-      if (mounted && result) setPermissions(result);
-    }).catch(() => {});
-    refresh();
-    window.addEventListener('focus', refresh);
     const stopOnLock = bridge.onDesktopLockChange?.(locked => {
       if (locked) { running.current?.abort(); dictation.current?.abort(); }
     });
     return () => {
-      mounted = false;
       running.current?.abort();
       dictation.current?.abort();
       stopOnLock?.();
-      window.removeEventListener('focus', refresh);
       modal.close();
     };
   }, [bridge]);
@@ -102,16 +89,6 @@ export default function SystemControlPanel({ onClose, target, shortcutReady }) {
     }
   }
 
-  async function grant(id) {
-    setRequesting(id);
-    try {
-      const next = await requestDesktopPermission(id);
-      setPermissions(next);
-      setFeedback(next.permissionError || (next.settingsOpened ? 'Return here after changing access in System Settings.' : ''));
-    } catch (error) { setFeedback(error.message); }
-    finally { setRequesting(''); }
-  }
-
   return (
     <dialog ref={dialog} className="mira-system-control" aria-labelledby="system-control-heading" onCancel={onClose}>
       <header><h2 id="system-control-heading"><Monitor size={20} /> System control</h2>
@@ -139,13 +116,6 @@ export default function SystemControlPanel({ onClose, target, shortcutReady }) {
       <p className="system-note">{supported ? 'For visual tasks, MIRA sends a screen capture to its vision provider. To stop control from any app, press ' + shortcut + '.' : 'Computer input is unavailable in this desktop runtime.'}</p>
       {(partial || feedback) && <p role="status" className="system-feedback">{partial || feedback}</p>}
       {usedTicket && !working && <p className="system-note">For another task in this window, switch to it and press Ctrl+Alt+Space again.</p>}
-      <h3>System permissions</h3>
-      <ul>{getDesktopPermissionSequence(bridge.platform).map(({ id, title }) => {
-        const granted = isDesktopPermissionGranted(id, permissions);
-        return <li key={id}><span>{title}</span>{granted ? <span className="system-granted">Allowed</span> :
-          <button type="button" disabled={Boolean(requesting) || working} onClick={() => grant(id)}>{requesting === id ? 'Requesting…' : 'Allow'}</button>}</li>;
-      })}</ul>
-      <WakeWordSettings />
     </dialog>
   );
 }
