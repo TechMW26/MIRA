@@ -2,13 +2,13 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { getDesktopPermissionSequence } from './desktopPermissions.js';
 
-test('desktop permissions are ordered sequentially for each operating system', () => {
+test('system control requests only permissions used by control and voice', () => {
   assert.deepEqual(
     getDesktopPermissionSequence('darwin').map((item) => item.id),
-    ['notifications', 'microphone', 'camera', 'location', 'screen-capture', 'accessibility', 'full-disk-access'],
+    ['microphone', 'screen-capture', 'accessibility'],
   );
   assert.deepEqual(
     getDesktopPermissionSequence('win32').map((item) => item.id),
-    ['notifications', 'microphone', 'camera', 'location', 'screen-capture', 'full-disk-access'],
+    ['microphone'],
   );
 });

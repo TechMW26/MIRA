@@ -1,5 +1,6 @@
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
+import { voskWakeWorker } from './scripts/voskWakeWorker.mjs';
 import { VitePWA } from 'vite-plugin-pwa';
 
 export default defineConfig({
@@ -11,6 +12,7 @@ export default defineConfig({
   base: '/',
   plugins: [
     react(),
+    voskWakeWorker(),
     VitePWA({
       registerType: 'autoUpdate',
       injectRegister: 'auto',
@@ -23,6 +25,7 @@ export default defineConfig({
       manifest: false,
       workbox: {
         cacheId: 'mira-v3',
+        globIgnores: ['**/audio/mira-wake-worker-*.js', '**/node_modules/**/*', '**/sw.js', '**/workbox-*.js'],
         cleanupOutdatedCaches: true,
         clientsClaim: true,
         skipWaiting: true,

@@ -1,0 +1,7 @@
+{
+  "source": "https://alphacephei.com/vosk/models/vosk-model-small-en-us-0.15.zip",
+  "license": "Apache-2.0",
+  "sha256": "e7984778f19f0d2fa34266e497461dff0ccb1116bf6f5a70da7d8123e08ff1a0",
+  "archive": "mira-vosk-en-0.15.tar.gz",
+  "url": "https://qrpyiypz1hwjgkgc.public.blob.vercel-storage.com/desktop/wake/e7984778f19f0d2fa34266e497461dff0ccb1116bf6f5a70da7d8123e08ff1a0/mira-vosk-en-0.15.tar.gz"
+}

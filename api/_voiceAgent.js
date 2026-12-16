@@ -45,3 +45,15 @@ export async function issueVoiceToken({ fetchImpl = fetch, env = process.env } =
   if (typeof data.token !== 'string' || !data.token) throw Object.assign(new Error('Could not start a voice session.'), { status: 502 });
   return data.token;
 }
+
+export async function issueRecognitionToken({ fetchImpl = fetch, env = process.env, signal } = {}) {
+  if (!env.ELEVENLABS_API_KEY) throw Object.assign(new Error('Realtime recognition is not configured.'), { status: 503 });
+  const response = await fetchImpl('https://api.elevenlabs.io/v1/single-use-token/realtime_scribe', {
+    method: 'POST', headers: { 'xi-api-key': env.ELEVENLABS_API_KEY },
+    signal: AbortSignal.any([...(signal ? [signal] : []), AbortSignal.timeout(10000)]),
+  });
+  if (!response.ok) throw Object.assign(new Error('Realtime recognition is temporarily unavailable.'), { status: 503 });
+  const { token } = await response.json();
+  if (typeof token !== 'string' || !token) throw Object.assign(new Error('Could not start recognition.'), { status: 502 });
+  return token;
+}

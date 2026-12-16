@@ -20,6 +20,7 @@ import {
 import { useAuth } from '../../contexts/AuthContext';
 import { useChatContext } from '../../contexts/ChatContext';
 import TalioConnection from './TalioConnection.jsx';
+import WakeWordSettings from '../Voice/WakeWordSettings';
 import { getUserProfile, updateUserProfile } from '../../services/database';
 import { DEFAULT_MIRA_VOICE_ID, MIRA_VOICE_IDS } from '../../config/miraPersonality.js';
 import {
@@ -373,9 +374,10 @@ export default function SettingsModal({ onClose }) {
               </select>
               <p className="text-xs" style={{ color: 'var(--text-tertiary)' }}>Expressive ElevenLabs V4 when configured by this deployment. Mira remembers your current English or Hindi preference and switches when you do.</p>
             </div>
-            {window.miraDesktop?.platform === 'darwin' && <div className="glass-subtle rounded-2xl p-5 space-y-3">
+            <WakeWordSettings />
+            {window.miraDesktop?.capabilities?.includes('computer.control') && <div className="glass-subtle rounded-2xl p-5 space-y-3">
               <h3 className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>Computer control</h3>
-              <p className="text-xs" style={{ color: 'var(--text-tertiary)' }}>Only runs tasks you request. Screen captures go to the configured vision provider. Command + Shift + Escape stops a running task.</p>
+              <p className="text-xs" style={{ color: 'var(--text-tertiary)' }}>Only runs tasks you request. Screen captures go to the configured vision provider. {window.miraDesktop.platform === 'darwin' ? 'Command + Shift + Escape' : 'Ctrl + Alt + Shift + Escape'} stops a running task.</p>
               <button type="button" className="px-3 py-2 rounded-xl text-xs" style={{ border: '1px solid var(--glass-border)' }} onClick={async () => {
                 try {
                   const result = await window.miraDesktop.invokeTool({ name: 'computer.control', arguments: { operation: 'revoke' } });

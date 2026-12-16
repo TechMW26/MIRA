@@ -51,7 +51,7 @@ export default function VoiceModeOverlay({
       <header className="mira-voice-screen__header">
         <div>
           <span className="mira-voice-screen__eyebrow">MIRA VOICE</span>
-          <span className="mira-voice-screen__privacy">Microphone is used only while this screen is open</span>
+          <span className="mira-voice-screen__privacy">Your speech is sent to MIRA during this conversation</span>
         </div>
         <button type="button" className="mira-voice-screen__close" onClick={onClose} aria-label="End voice conversation">
           <X size={20} />

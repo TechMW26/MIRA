@@ -19,3 +19,4 @@ MIRA-Windows-x64-Portable-*.exe
 /MIRA-*-macOS-*.dmg
 /MIRA-*-macOS-*.zip
 /MIRA-*-Windows.exe
+/public/models/mira-vosk-en-0.15.tar.gz

@@ -12,7 +12,7 @@ export function parseComputerDecision(text) {
   return parsed;
 }
 
-export async function runComputerTask({ goal, alive = () => true, scope = globalThis, analyze = analyzeImage, onProgress } = {}) {
+export async function runComputerTask({ goal, alive = () => true, scope = globalThis, analyze = analyzeImage, signal, onProgress } = {}) {
   const bridge = getDesktopBridge(scope);
   if (!bridge) throw new Error('Computer control requires the MIRA desktop application.');
   const invoke = async args => {
@@ -23,29 +23,44 @@ export async function runComputerTask({ goal, alive = () => true, scope = global
   let sessionId;
   const receipts = [];
   let failures = 0;
-  const check = () => { if (!alive()) { const error = new Error('Computer task stopped.'); error.name = 'AbortError'; throw error; } };
+  const cancel = () => { if (sessionId) void invoke({ operation: 'cancel', sessionId }).catch(() => {}); };
+  signal?.addEventListener('abort', cancel, { once: true });
+  const check = () => { signal?.throwIfAborted(); if (!alive()) { const error = new Error('Computer task stopped.'); error.name = 'AbortError'; throw error; } };
   try {
     check(); const started = await invoke({ operation: 'begin', goal });
     if (!started.success) throw new Error(started.message || 'Computer control could not start.');
     sessionId = started.sessionId;
+    check();
+    if (started.fastApp) {
+      onProgress?.({ phase: 'activating', app: started.fastApp });
+      const result = await invoke({ operation: 'fast', sessionId });
+      check();
+      if (result.success && result.done) return 'Verified computer result: ' + result.message;
+      if (!result.success && !result.retryable) throw new Error(result.message || 'App activation could not be verified.');
+      receipts.push({ action: 'open_app', success: result.success, message: result.message });
+    }
     for (let step = 0; step < 24; step++) {
       check(); onProgress?.({ phase: 'observing', step });
       const observation = await invoke({ operation: 'observe', sessionId });
+      check();
+      if (observation.stopped) throw new Error(observation.message || 'Computer observation stopped.');
       if (!observation.success) { if (++failures >= 3) throw new Error(observation.message); continue; }
       try {
         const prompt = `${POLICY}\nUser goal: ${String(goal || '').slice(0, 3000)}\nPlatform: ${observation.platform}. Foreground app: ${observation.app}. Current native editable targets: ${JSON.stringify(observation.targets).slice(0, 2200)}\nAction receipts and previous corrections: ${JSON.stringify(receipts.slice(-6)).slice(0, 1800)}`;
-        const analysis = await analyze(prompt, observation.image, observation.mimeType);
+        const analysis = await analyze(prompt, observation.image, observation.mimeType, { signal });
         check();
         const decision = parseComputerDecision(analysis?.result ?? analysis);
         if (decision.status === 'blocked') throw Object.assign(new Error(`Computer task needs attention: ${String(decision.message || 'The visible screen requires a user decision.').slice(0, 800)}`), { name: 'ComputerTaskBlockedError' });
         if (decision.status === 'done') {
           const verified = await invoke({ operation: 'verify', sessionId, observationId: observation.observationId });
+          check();
           if (!verified.success) { receipts.push({ success: false, message: 'Completion screen changed. Verify the current state without replaying inputs.' }); continue; }
           return `Verified computer result: ${String(decision.message || 'The requested task is complete.').slice(0, 1000)}`;
         }
         const outcome = await invoke({ operation: 'act', sessionId, observationId: observation.observationId, action: decision.action });
         receipts.push({ action: decision.action.type, ...outcome });
         onProgress?.({ phase: 'executing', step, success: outcome.success });
+        if (outcome.stopped) throw Object.assign(new Error(outcome.message || 'Computer input stopped.'), { name: 'ComputerTaskBlockedError' });
         if (!outcome.success && !outcome.retryable && !outcome.uncertain) throw new Error(outcome.message || 'Computer input failed.');
         if (outcome.success) failures = 0;
       } catch (error) {
@@ -55,5 +70,8 @@ export async function runComputerTask({ goal, alive = () => true, scope = global
       }
     }
     throw new Error('The computer task reached its bounded step limit. The requested outcome is not verified complete.');
-  } finally { if (sessionId) await invoke({ operation: 'cancel', sessionId }).catch(() => {}); }
+  } finally {
+    signal?.removeEventListener('abort', cancel);
+    if (sessionId) await invoke({ operation: 'cancel', sessionId }).catch(() => {});
+  }
 }

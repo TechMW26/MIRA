@@ -51,6 +51,21 @@ func resize(_ window: AXUIElement, _ frame: [String: Double]) -> Bool {
     let s = AXUIElementSetAttributeValue(window, kAXSizeAttribute as CFString, AXValueCreate(.cgSize, &size)!)
     return p == .success && s == .success
 }
+// Window order can change when two same-size windows of one app swap focus.
+// Hold only the current AX handle while the task's helper process is alive.
+var observedWindow: AXUIElement?
+var observedWindowID = ""
+func focusedWindowState(_ pid: pid_t) -> [String: Any] {
+    guard let focused = attribute(AXUIElementCreateApplication(pid), kAXFocusedWindowAttribute) else { observedWindow = nil; return [:] }
+    let window = focused as! AXUIElement
+    if observedWindow == nil || !CFEqual(observedWindow, window) {
+        observedWindow = window
+        observedWindowID = UUID().uuidString
+    }
+    guard let frame = geometry(window) else { return ["windowId": observedWindowID] }
+    return ["windowId": observedWindowID, "frame": frame,
+            "center": ["x": frame["x"]! + frame["width"]! / 2, "y": frame["y"]! + frame["height"]! / 2]]
+}
 func execute(_ action: [String: Any]) {
     guard let type = action["type"] as? String else { return }
     // Display geometry requires neither Accessibility nor camera access.
@@ -79,17 +94,24 @@ if type == "status" {
     let point = CGEvent(source:nil)?.location ?? .zero
     var result: [String: Any] = ["success": front != nil || !AXIsProcessTrusted(), "accessibility": AXIsProcessTrusted(), "app": front?.localizedName ?? "Unknown", "pid": front?.processIdentifier ?? 0,"x":point.x,"y":point.y]
     result["keyIdleSeconds"] = CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .keyDown)
-    if let pid = front?.processIdentifier, let focused = attribute(AXUIElementCreateApplication(pid), kAXFocusedWindowAttribute) {
-        let window = focused as! AXUIElement
-        if let index = windows(pid).firstIndex(where: { CFEqual($0, window) }), let frame = geometry(window) {
-            result["windowId"] = "\(pid):\(index)"
-            result["frame"] = frame
-            result["center"] = ["x": frame["x"]! + frame["width"]! / 2, "y": frame["y"]! + frame["height"]! / 2]
-        }
-    }
+    if let pid = front?.processIdentifier { result.merge(focusedWindowState(pid)) { _, new in new } }
     output(result); return
 }
-guard AXIsProcessTrusted() else { output(["success": false, "message": "Enable Accessibility for Talio in System Settings."]); return }
+guard AXIsProcessTrusted() else { output(["success": false, "message": "Enable Accessibility for MIRA in System Settings."]); return }
+// Check again inside the input process, after its run-loop has refreshed focus.
+if let expected = action["expectedWindow"] as? [String: Any] {
+    guard let pid = front?.processIdentifier, pid == expected["pid"] as? Int32 else {
+        output(["success": false, "notExecuted": true, "message": "Foreground app changed. Observe again."]); return
+    }
+    let current = focusedWindowState(pid)
+    let frame = current["frame"] as? [String: Double], oldFrame = expected["frame"] as? [String: Double]
+    let sameFrame = frame == nil && oldFrame == nil || (frame != nil && oldFrame != nil && ["x", "y", "width", "height"].allSatisfy {
+        guard let a = frame?[$0], let b = oldFrame?[$0] else { return false }; return abs(a - b) < 2
+    })
+    if current["windowId"] as? String != expected["windowId"] as? String || !sameFrame {
+        output(["success": false, "notExecuted": true, "message": "Foreground window changed. Observe again."]); return
+    }
+}
 func key(_ code: CGKeyCode, _ flags: CGEventFlags = []) {
     for down in [true, false] { let event = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: down); event?.flags = flags; event?.post(tap: .cghidEventTap) }
 }

@@ -30,3 +30,12 @@ test('account changes discard an in-flight conversation token', async () => {
 test('malformed success responses cannot start a silent voice session', async () => {
   await assert.rejects(getVoiceSession(undefined, { getAuth: async () => null, readUser: () => ({ uid: 'a' }), readToken: () => 'server-token', fetchImpl: async () => Response.json({}) }), /Could not start voice/);
 });
+
+test('realtime speech uses an account-authenticated single-use recognition token', async () => {
+  const result = await getVoiceSession(undefined, { getAuth: async () => null, readUser: () => ({ uid: 'a' }), readToken: () => 'test-session', fetchImpl: async (url, options) => {
+    assert.equal(url, '/api/voice-agent');
+    assert.deepEqual(JSON.parse(options.body), { sessionToken: 'test-session', transport: 'scribe' });
+    return Response.json({ recognitionToken: 'single-use-test-token' });
+  } }, 'scribe');
+  assert.equal(result.recognitionToken, 'single-use-test-token');
+});

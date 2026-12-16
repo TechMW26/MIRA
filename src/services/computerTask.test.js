@@ -66,3 +66,31 @@ test('fragmented DeepSeek tool calls are combined once before host execution', a
   assert.match(result.answer, /"goal":"Open Calculator"/);
   assert.match(result.answer, /"name":"computer.task"/);
 });
+
+test('a verified local app launch completes without capturing or asking a model', async () => {
+  const { scope, calls } = bridgeFixture(args => {
+    if (args.operation === 'begin') return { success: true, sessionId: 's', fastApp: 'Calculator' };
+    if (args.operation === 'fast') return { success: true, done: true, message: 'Calculator is open.' };
+  });
+  const result = await runComputerTask({ goal: 'Open Calculator', scope, analyze: assert.fail });
+  assert.match(result, /Verified computer result: Calculator is open/);
+  assert.deepEqual(calls.map(call => call.operation), ['begin', 'fast', 'cancel']);
+});
+
+test('opening an app for a longer goal continues with a fresh observation', async () => {
+  const { scope, calls } = bridgeFixture(args => {
+    if (args.operation === 'begin') return { success: true, sessionId: 's', fastApp: 'Calculator' };
+    if (args.operation === 'fast') return { success: true, done: false, message: 'Calculator is open.' };
+  });
+  await runComputerTask({ goal: 'Open Calculator and read the number', scope,
+    analyze: async () => '{"status":"done","message":"The display shows zero."}' });
+  assert.deepEqual(calls.map(call => call.operation), ['begin', 'fast', 'observe', 'verify', 'cancel']);
+});
+
+test('a stopped input ends the task without another input or capture', async () => {
+  const { scope, calls } = bridgeFixture(args => args.operation === 'act'
+    ? { success: false, stopped: true, uncertain: true, completedActions: 1, message: 'Focus changed during input.' } : undefined);
+  await assert.rejects(runComputerTask({ goal: 'Find the example', scope,
+    analyze: async () => '{"status":"action","action":{"type":"key","key":"find"}}' }), /Focus changed/);
+  assert.deepEqual(calls.map(call => call.operation), ['begin', 'observe', 'act', 'cancel']);
+});

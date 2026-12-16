@@ -1053,7 +1053,7 @@ export default function DesktopWorkspace({ style, onExitWorkspace }) {
                 </button>
               </article>
               <article>
-                <div><strong>Microphone</strong><span>Enables voice conversations only while voice mode is active.</span></div>
+                <div><strong>Microphone</strong><span>Used for voice conversations and optional local “Hey MIRA” listening.</span></div>
                 <button type="button" onClick={() => requestPermission('microphone')} disabled={permissionStatus?.updateRequired || permissionBusy === 'microphone' || permissionStatus?.microphone === 'granted'} className="desktop-ide-button">
                   {permissionStatus?.microphone === 'granted' ? 'Allowed' : permissionBusy === 'microphone' ? 'Requesting…' : 'Request access'}
                 </button>

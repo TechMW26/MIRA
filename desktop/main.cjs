@@ -6,6 +6,7 @@ const {
   globalShortcut,
   ipcMain,
   Notification,
+  powerMonitor,
   safeStorage,
   screen,
   session,
@@ -25,6 +26,9 @@ const path = require('node:path');
 const { promisify } = require('node:util');
 const { sendToWindow } = require('./windowMessaging.cjs');
 const { createComputerControl } = require('./computerControl.cjs');
+const { getPortableHelper } = require('./native/portableControl.cjs');
+const fsSync = require('node:fs');
+const os = require('node:os');
 const {
   requestDeepSeekChat,
   requestDeepSeekCompletion,
@@ -41,7 +45,7 @@ const TRUSTED_PRODUCTION_ORIGINS = new Set([
   'https://www.itsmira.cloud',
   'https://itsmira.cloud',
 ]);
-const PERMISSION_BRIDGE_VERSION = 13;
+const PERMISSION_BRIDGE_VERSION = 15;
 const COMPANION_COLLAPSED_SIZE = Object.freeze({ width: 124, height: 124 });
 const COMPANION_EXPANDED_SIZE = Object.freeze({ width: 390, height: 540 });
 const WORKSPACE_MEMORY_DIRECTORY = '.mira';
@@ -50,8 +54,11 @@ const WORKSPACE_HISTORY_FILE = 'history.mira';
 const WORKSPACE_LEGACY_HISTORY_FILE = 'history.jsonl';
 const MAX_WORKSPACE_MEMORY_BYTES = 2 * 1024 * 1024;
 const MAX_WORKSPACE_MEMORY_EVENTS = 500;
+const hasComputerControl = process.platform === 'darwin'
+  ? Number.parseInt(os.release(), 10) >= 23 && fsSync.existsSync(path.join(app.getAppPath().replace(/app\.asar$/, 'app.asar.unpacked'), 'desktop/native/bin', 'mira-control-' + process.arch))
+  : Boolean(getPortableHelper(app));
 const DESKTOP_CAPABILITIES = Object.freeze([
-  ...(process.platform === 'darwin' ? ['computer.task', 'computer.control'] : []),
+  ...(hasComputerControl ? ['computer.task', 'computer.control'] : []),
   'filesystem.read',
   'filesystem.list',
   'filesystem.write',
@@ -81,6 +88,8 @@ const DESKTOP_CAPABILITIES = Object.freeze([
 
 let workspaceRoot = '';
 let computerControl = null;
+let desktopLocked = false;
+let desktopSuspended = false;
 let desktopEnvironmentPromise = null;
 let workspaceCommandTrust = false;
 let workspaceVectorIndex = null;
@@ -1325,6 +1334,9 @@ async function invokeDesktopTool(window, call = {}) {
   const args = call?.arguments && typeof call.arguments === 'object' ? call.arguments : {};
   if (!DESKTOP_CAPABILITIES.includes(name)) throw new Error('This desktop tool is not available.');
   if (name === 'computer.control') {
+    if ((desktopLocked || desktopSuspended) && !['cancel', 'revoke'].includes(args.operation)) {
+      throw new Error('Unlock your desktop to start a computer task.');
+    }
     computerControl ||= createComputerControl({ app, desktopCapturer, screen, dialog, systemPreferences, globalShortcut });
     return JSON.stringify(await computerControl.handle(args, window));
   }
@@ -1756,6 +1768,7 @@ function createCompanionWindow() {
     backgroundColor: '#00000000',
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
+      additionalArguments: hasComputerControl ? ['--mira-computer-control'] : [],
       nodeIntegration: false,
       contextIsolation: true,
       sandbox: true,
@@ -1764,6 +1777,7 @@ function createCompanionWindow() {
     },
   });
   configureDesktopSession(companionWindow);
+  watchControlWindow(companionWindow);
   if (process.platform === 'darwin') {
     companionWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
   }
@@ -1866,6 +1880,15 @@ async function captureCompanionScreen() {
   }
 }
 
+function watchControlWindow(window) {
+  const stop = () => computerControl?.cancel();
+  window.webContents.on('did-start-navigation', (_event, _url, sameDocument, mainFrame) => {
+    if (mainFrame && !sameDocument) stop();
+  });
+  window.webContents.on('render-process-gone', stop);
+  window.once('closed', stop);
+}
+
 function openMainWindow() {
   if (!mainWindow || mainWindow.isDestroyed()) mainWindow = createWindow();
   showCompanionWindow();
@@ -1885,6 +1908,7 @@ function createWindow() {
     show: false,
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
+      additionalArguments: hasComputerControl ? ['--mira-computer-control'] : [],
       nodeIntegration: false,
       contextIsolation: true,
       sandbox: true,
@@ -1895,6 +1919,7 @@ function createWindow() {
   });
 
   configureDesktopSession(window);
+  watchControlWindow(window);
 
   window.webContents.setWindowOpenHandler(({ url }) => {
     if (/^https?:\/\//i.test(url)) shell.openExternal(url);
@@ -1968,6 +1993,20 @@ app.whenReady().then(async () => {
   desktopEnvironment().catch(() => {});
   await persistEnvironmentProviderKey().catch(() => {});
   await restoreWorkspace();
+  desktopLocked = powerMonitor.getSystemIdleState(1) === 'locked';
+  function notifyDesktopState() {
+    const blocked = desktopLocked || desktopSuspended;
+    if (blocked) computerControl?.cancel();
+    for (const win of [mainWindow, companionWindow]) sendToWindow(win, 'mira:desktop-lock', blocked);
+  }
+  powerMonitor.on('lock-screen', () => { desktopLocked = true; notifyDesktopState(); });
+  powerMonitor.on('unlock-screen', () => { desktopLocked = false; notifyDesktopState(); });
+  powerMonitor.on('suspend', () => { desktopSuspended = true; notifyDesktopState(); });
+  powerMonitor.on('resume', () => {
+    desktopSuspended = false;
+    desktopLocked = powerMonitor.getSystemIdleState(1) === 'locked' || desktopLocked;
+    notifyDesktopState();
+  });
   const window = createWindow();
   createCompanionWindow();
   ipcMain.handle('mira:runtime-info', () => ({
@@ -2004,6 +2043,17 @@ app.whenReady().then(async () => {
   ipcMain.handle('mira:open-main-window', (event) => {
     requireTrustedIpc(event);
     return openMainWindow();
+  });
+  ipcMain.handle('mira:desktop-lock-status', event => {
+    requireTrustedIpc(event);
+    return desktopLocked || desktopSuspended;
+  });
+  ipcMain.handle('mira:open-voice', event => {
+    requireTrustedIpc(event);
+    if (desktopLocked || desktopSuspended) return { opened: false };
+    openMainWindow();
+    sendToWindow(mainWindow, 'mira:open-voice');
+    return { opened: true };
   });
   ipcMain.handle('mira:notify', (event, payload) => {
     requireTrustedIpc(event);
@@ -2098,7 +2148,7 @@ app.whenReady().then(async () => {
   ipcMain.handle('mira:invoke-tool', async (_event, call) => {
     requireTrustedIpc(_event);
     try {
-      return { ok: true, output: await invokeDesktopTool(window, call) };
+      return { ok: true, output: await invokeDesktopTool(BrowserWindow.fromWebContents(_event.sender), call) };
     } catch (error) {
       return { ok: false, error: error?.message || 'Desktop operation failed.' };
     }

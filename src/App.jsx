@@ -1,10 +1,9 @@
-import { lazy, Suspense } from 'react';
+import { lazy, Suspense, useEffect, useRef } from 'react';
 import { Routes, Route, Navigate, useLocation } from 'react-router-dom';
 import { useAuth } from './contexts/AuthContext';
 import AuthPage from './components/Auth/AuthPage';
 import MainLayout from './components/Layout/MainLayout';
 import DesktopCompanion from './components/Desktop/DesktopCompanion';
-import DesktopPermissionOnboarding from './components/Desktop/DesktopPermissionOnboarding';
 import { ScheduledPromptsProvider } from './contexts/ScheduledPromptsContext';
 const VoicePage = lazy(() => import('./components/Voice/VoicePage'));
 
@@ -34,11 +33,18 @@ export default function App() {
     && Boolean(window.miraDesktop)
     && new URLSearchParams(window.location.search).get('desktopCompanion') === '1';
 
+  const lastOwner = useRef(null);
+  useEffect(() => {
+    if (!companion && lastOwner.current && lastOwner.current !== user?.uid && window.miraDesktop?.capabilities?.includes('computer.control')) {
+      void window.miraDesktop.invokeTool({ name: 'computer.control', arguments: { operation: 'cancel' } }).catch(() => {});
+    }
+    lastOwner.current = user?.uid || null;
+  }, [companion, user?.uid]);
+
   if (companion) return <DesktopCompanion />;
 
   return (
     <ScheduledPromptsProvider key={user?.uid || 'guest'} uid={user?.uid}>
-      {typeof window !== 'undefined' && window.miraDesktop && <DesktopPermissionOnboarding />}
     <Routes>
       <Route path="/auth" element={<AuthPage />} />
       <Route path="/voice" element={<ProtectedRoute><Suspense fallback={<div role="status">Loading MIRA voice…</div>}><VoicePage /></Suspense></ProtectedRoute>} />

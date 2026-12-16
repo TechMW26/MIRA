@@ -7,7 +7,8 @@
   no waiting fillers and no unverified action claims. Existing coding, projects,
   browser inspection, document/media tools and research are preserved.
 - Direct DeepSeek streaming remains the voice response generator. The existing
-  microphone transcription service is retained. When `ELEVENLABS_API_KEY` is set
+  desktop conversation transcribes speech with ElevenLabs Scribe v2 Realtime using
+  a short-lived token issued by the authenticated voice API. When `ELEVENLABS_API_KEY` is set
   **on the server**, speech uses the selected Talio curated voice and full
   `eleven_v4` through the proven text-to-speech streaming API. Only supported
   stability/similarity fields are sent; `[fast]` controls delivery, not pitch-
@@ -18,19 +19,21 @@
 - Spoken conversation closure is a model intent decision using a private
   control marker. The marker is not spoken or displayed. Delivery cues drive
   corresponding existing avatar expressions.
-- Runtime-aware `computer.task` is available in compatible **macOS 14+** builds.
+- Runtime-aware `computer.task` is available in compatible macOS 14+, Windows
+  and local Linux X11 builds with the matching native helper installed.
   DeepSeek selects it with the complete user goal and prior corrections; the
   existing vision service grounds the next native input from a fresh screenshot
-  and accessibility targets. It prefers installed applications, supports guarded
+  and, on macOS, accessibility targets. It prefers installed applications, supports guarded
   predictable 2–4-input batches, retries from fresh observations and requires a
   fresh final screen plus native-state verification before completion.
-- Desktop control requires OS Accessibility + Screen Recording and a clear
-  first-use application approval. Screen text is untrusted. Password/security
+- Desktop control requires first-use application approval. macOS also requires
+  Accessibility and Screen Recording. Screen text is untrusted. Password/security
   applications and generated shell commands are not operated. Main-process IPC
   retains the existing trusted-origin/main-frame checks. Native sessions expire
-  after five minutes, at most 32 inputs, with Command+Shift+Escape emergency stop
-  and a Preferences revoke button. Native helper source is rebuilt before Mac
-  packaging for the target architecture and unpacked from ASAR.
+  after five minutes or 32 inputs. The emergency stop is Command+Shift+Escape on
+  macOS and Control+Alt+Shift+Escape on Windows and Linux. The desktop settings
+  include revocation. Packaging compiles the target helper from source and places
+  its executable outside ASAR.
 - Planning preserves explicit prior-step dependencies; failed prerequisites
   block dependent work. Transient generation errors really retry with bounded
   backoff. Inline tool orchestration carries actual receipts into follow-up tool
@@ -63,15 +66,23 @@
   background OS alarms. Keep the main app open for timely delivery. Reopening
   catches overdue reminders. Recurring schedules and delivery while completely
   closed require a server/native scheduler and are not claimed here.
-- General Windows/Linux native input control is not advertised. Existing browser
-  and workspace tools remain available. Adding unsupported capability flags would
-  be misleading; these platforms require their own bounded native backend.
-- Existing standalone camera/desktop companion features are preserved; Talio's
-  notch preview and wake-word platform implementation have not been transferred.
-- Server credentials and provider access are deployment prerequisites, not proof
-  of activation. No live standalone synthesis, private screenshot upload or
-  native desktop input test was performed in this change. Mac UI inspection was
-  blocked because the Mac was locked.
+- Windows and Linux x64/ARM64 builds use the fixed-action worker. It verifies the
+  foreground process, window and frame before input. Windows uses physical monitor
+  coordinates and Unicode keyboard input. Linux requires an unlocked local X11
+  session, a single 1× display, and `loginctl`, `xprop`, `xdotool`, `wmctrl` and
+  `gio` in `/usr/bin`. Wayland is unsupported. Both platforms use the screenshot
+  for visual grounding. Batches that require an accessibility-identified field
+  must use individual actions with fresh observations on these systems.
+- In the desktop sidebar, open **System control** to enter a task or talk to MIRA.
+  Exact app launches use native lookup and verify the foreground app locally.
+  Visual tasks reuse one native helper for the duration of the approved task.
+  Stop from the panel or use the global shortcut.
+- Enable **Hey MIRA** in System control or Settings. The signed-in main chat owns
+  the microphone while listening, including when minimized. Say the wake phrase
+  on its own, then speak when voice opens. Recognition of the wake phrase uses
+  Talio's checksummed Vosk model locally. The conversation streams speech to
+  ElevenLabs, displays partial transcripts, and uses the active MIRA chat and
+  tools. Locking or suspending the computer pauses listening and stops control.
 
 ## Validation
 
@@ -82,9 +93,14 @@ npm test
 npm run build
 node -e 'require("./desktop/buildComputerControl.cjs")({electronPlatformName:"darwin",arch:3})'
 node -e 'require("./desktop/buildComputerControl.cjs")({electronPlatformName:"darwin",arch:1})'
+(cd desktop/native/portable && go test ./...)
+node -e 'require("./desktop/buildComputerControl.cjs")({electronPlatformName:"win32",arch:1})'
+node -e 'require("./desktop/buildComputerControl.cjs")({electronPlatformName:"linux",arch:1})'
 ```
 
-The native compile commands require macOS and Xcode command-line tools. Both
+Windows and Linux helper builds use Go 1.22 or later and the standard library.
+Set `arch:3` for their ARM64 targets. The macOS helper compile commands require
+macOS and Xcode command-line tools. Both macOS
 architectures were compiled from the checked-in source. Focused tests cover
 consent/OS grants, stale screen and manual-input guards, protected apps, messaging
 channel mismatch, bounded batching, revocation/cancellation, fresh completion,

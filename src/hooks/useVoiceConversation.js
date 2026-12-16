@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { startMiraConversationRecognition } from '../services/desktopConversationRecognition.js';
+import { createDesktopVoiceTurns } from '../services/desktopVoiceTurns.js';
 import {
   assessVoiceTranscript,
   detectVoiceLanguage,
@@ -38,7 +40,9 @@ function primeSpeechWindow(queue, controller, count = 2) {
   queue.slice(0, count).forEach((item) => primeSpeechItem(item, controller));
 }
 
-export default function useVoiceConversation({ onTranscript, onInterrupt, voiceId }) {
+export default function useVoiceConversation({ onTranscript, onPartial, onInterrupt, voiceId }) {
+  const handlers = useRef(null);
+  handlers.current = { onTranscript, onPartial, onInterrupt };
   const selectedVoiceRef = useRef(voiceId);
   selectedVoiceRef.current = voiceId;
   const [active, setActive] = useState(false);
@@ -48,6 +52,7 @@ export default function useVoiceConversation({ onTranscript, onInterrupt, voiceI
   const processingRef = useRef(false);
   const resumePendingRef = useRef(false);
   const streamRef = useRef(null);
+  const sessionRef = useRef(null);
   const recorderRef = useRef(null);
   const analyserRef = useRef(null);
   const audioContextRef = useRef(null);
@@ -162,6 +167,8 @@ export default function useVoiceConversation({ onTranscript, onInterrupt, voiceI
   }, [interruptCurrentTurn, stopInterruptionMonitor]);
 
   const shutdown = useCallback(() => {
+    sessionRef.current?.controller.abort();
+    sessionRef.current = null;
     setVoiceActive(false);
     processingRef.current = false;
     resumePendingRef.current = false;
@@ -183,13 +190,15 @@ export default function useVoiceConversation({ onTranscript, onInterrupt, voiceI
     setStatus('idle');
   }, [setVoiceActive, stopCapture, stopInterruptionMonitor, stopPlayback]);
 
-  const playBlob = useCallback(async (blob) => {
+  const playBlob = useCallback(async (blob, signal) => {
+    signal?.throwIfAborted();
     stopPlayback();
     const context = audioContextRef.current;
     if (context && context.state !== 'closed') {
       try {
         if (context.state === 'suspended') await context.resume();
         const audioBuffer = await context.decodeAudioData(await blob.arrayBuffer());
+        signal?.throwIfAborted();
         await new Promise((resolve, reject) => {
           const source = context.createBufferSource();
           source.buffer = audioBuffer;
@@ -217,6 +226,7 @@ export default function useVoiceConversation({ onTranscript, onInterrupt, voiceI
       }
     }
 
+    signal?.throwIfAborted();
     const url = URL.createObjectURL(blob);
     const audio = new Audio(url);
     await new Promise((resolve, reject) => {
@@ -256,7 +266,10 @@ export default function useVoiceConversation({ onTranscript, onInterrupt, voiceI
         const result = await resultPromise;
         if (generation !== speechGenerationRef.current || controller?.signal.aborted) return;
         if (result.error) throw result.error;
-        await playBlob(result.audio);
+        const session = sessionRef.current;
+        session?.turns?.setSpeaking(item.text);
+        try { await playBlob(result.audio, controller?.signal); }
+        finally { session?.turns?.setSpeaking(null); }
       }
     })();
     const workerRecord = { generation, promise: worker };
@@ -346,8 +359,9 @@ export default function useVoiceConversation({ onTranscript, onInterrupt, voiceI
     resumePendingRef.current = false;
     const recorder = new MediaRecorder(streamRef.current, supportedAudioType() ? { mimeType: supportedAudioType() } : undefined);
     chunksRef.current = [];
+    const session = sessionRef.current;
     recorder.ondataavailable = (event) => {
-      if (event.data?.size) chunksRef.current.push(event.data);
+      if (sessionRef.current === session && event.data?.size) chunksRef.current.push(event.data);
     };
     recorderRef.current = recorder;
     captureStartedAtRef.current = performance.now();
@@ -390,13 +404,14 @@ export default function useVoiceConversation({ onTranscript, onInterrupt, voiceI
     monitorFrameRef.current = requestAnimationFrame(monitor);
 
     recorder.onstop = async () => {
+      if (sessionRef.current !== session || recorderRef.current !== recorder) return;
       cancelAnimationFrame(monitorFrameRef.current);
       if (recorderRef.current === recorder) recorderRef.current = null;
       const hadSpeech = Boolean(speechStartedAtRef.current);
       const blob = new Blob(chunksRef.current, { type: recorder.mimeType || 'audio/webm' });
       if (!activeRef.current) return;
       if (!hadSpeech || blob.size < 400) {
-        startCapture();
+        startCaptureRef.current?.();
         return;
       }
       processingRef.current = true;
@@ -404,9 +419,12 @@ export default function useVoiceConversation({ onTranscript, onInterrupt, voiceI
       const controller = new AbortController();
       requestAbortRef.current = controller;
       try {
+        await session.ready;
+        controller.signal.throwIfAborted();
         const transcript = await transcribeVoice(blob, controller.signal, {
           language: '',
         });
+        controller.signal.throwIfAborted();
         const assessedTranscript = assessVoiceTranscript(transcript?.text);
         if (!assessedTranscript.usable) {
           setError('');
@@ -417,86 +435,105 @@ export default function useVoiceConversation({ onTranscript, onInterrupt, voiceI
         const text = assessedTranscript.text;
         setStatus('thinking');
         startInterruptionMonitor();
-        await onTranscript(text, { language: transcript.language || detectVoiceLanguage(text) });
+        await onTranscript(text, { language: transcript.language || detectVoiceLanguage(text), signal: controller.signal });
+        controller.signal.throwIfAborted();
         resumePendingRef.current = true;
       } catch (voiceError) {
-        if (voiceError?.name !== 'AbortError') {
+        if (!controller.signal.aborted && voiceError?.name !== 'AbortError') {
           setError(voiceError?.message || 'Voice mode failed.');
           setStatus('error');
         }
       } finally {
+        if (requestAbortRef.current !== controller) return;
         stopInterruptionMonitor();
         processingRef.current = false;
-        if (requestAbortRef.current === controller) requestAbortRef.current = null;
-        if (resumePendingRef.current && activeRef.current) startCapture();
+        requestAbortRef.current = null;
+        if (resumePendingRef.current && activeRef.current) startCaptureRef.current?.();
       }
     };
   }, [onTranscript, startInterruptionMonitor, stopInterruptionMonitor]);
   startCaptureRef.current = startCapture;
 
   const start = useCallback(async () => {
-    if (!navigator.mediaDevices?.getUserMedia || !globalThis.MediaRecorder) {
+    const realtime = Boolean(window.miraDesktop?.onOpenVoiceConversation);
+    if (!navigator.mediaDevices?.getUserMedia || (!realtime && !globalThis.MediaRecorder)) {
       setError('Voice mode is not supported by this browser.');
       setStatus('error');
       return;
     }
-    setError('');
-    setStatus('connecting');
-    try {
-      const AudioContextClass = globalThis.AudioContext || globalThis.webkitAudioContext;
-      if (!AudioContextClass) throw new Error('Live microphone analysis is not supported here.');
-      const context = new AudioContextClass();
-      audioContextRef.current = context;
-      await context.resume();
-      const unlockSource = context.createBufferSource();
-      unlockSource.buffer = context.createBuffer(1, 1, context.sampleRate);
-      unlockSource.connect(context.destination);
-      unlockSource.start(0);
-
-      const healthController = new AbortController();
-      const healthTimeout = setTimeout(() => healthController.abort(), 15_000);
-      const healthPromise = waitForVoiceHealth(healthController.signal)
-        .finally(() => clearTimeout(healthTimeout));
-      const streamPromise = navigator.mediaDevices.getUserMedia({
-        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
-      });
-      let stream;
-      try {
-        [stream] = await Promise.all([
-          streamPromise,
-          healthPromise.then((health) => {
-            if (!health.ready) {
-              throw new Error(health.error || 'Voice engines are still warming up. Try again shortly.');
-            }
-            return health;
-          }),
-        ]);
-      } catch (voiceError) {
-        streamPromise.then((pendingStream) => {
-          pendingStream?.getTracks?.().forEach((track) => track.stop());
-        }).catch(() => {});
-        throw voiceError;
-      }
-      const source = context.createMediaStreamSource(stream);
-      const analyser = context.createAnalyser();
-      analyser.fftSize = 1024;
-      analyser.smoothingTimeConstant = 0.25;
-      source.connect(analyser);
-      streamRef.current = stream;
-      analyserRef.current = analyser;
-      setVoiceActive(true);
-      startCapture();
-    } catch (voiceError) {
+    if (sessionRef.current) return;
+    const session = { controller: new AbortController(), realtime };
+    sessionRef.current = session;
+    const signal = session.controller.signal;
+    const fail = voiceError => {
+      if (sessionRef.current !== session) return;
       shutdown();
       setError(voiceError?.name === 'NotAllowedError'
         ? 'Microphone access was denied. Allow it in browser or system settings.'
         : voiceError?.message || 'Voice mode could not start.');
       setStatus('error');
-    }
-  }, [setVoiceActive, shutdown, startCapture]);
+    };
+    setError('');
+    setStatus('connecting');
+    try {
+      const AudioContextClass = globalThis.AudioContext || globalThis.webkitAudioContext;
+      if (!AudioContextClass) throw new Error('Live microphone analysis is not supported here.');
+      if (realtime) {
+        const turns = createDesktopVoiceTurns({ signal,
+          onPartial: text => handlers.current.onPartial?.(text),
+          onTranscript: (text, options) => handlers.current.onTranscript(text, options),
+          onThinking: () => { setError(''); setStatus('thinking'); },
+          onListening: () => setStatus('listening'),
+          onError: error => { setError(error?.message || 'Voice turn failed.'); setStatus('error'); },
+          onInterrupt: () => {
+            speechAbortRef.current?.abort();
+            stopPlayback();
+            handlers.current.onInterrupt?.();
+          },
+        });
+        session.turns = turns;
+        const engine = await startMiraConversationRecognition({ signal, onError: fail, onPartial: turns.partial, onResult: turns.commit });
+        if (signal.aborted) { engine.stop(); return; }
+        // Playback and input share the context unlocked by voice activation.
+        audioContextRef.current = engine.context;
+        setVoiceActive(true);
+        if (!turns.busy) setStatus('listening');
+        return;
+      }
+      const context = new AudioContextClass();
+      audioContextRef.current = context;
+      void context.resume().catch(() => {});
+      // Capture the first turn while the service connects. A failed health
+      // check stops capture, and only a ready session can send a recording.
+      session.ready = waitForVoiceHealth(AbortSignal.any([signal, AbortSignal.timeout(15000)]))
+        .then(health => { if (!health.ready) throw new Error(health.error || 'Voice engines are warming up. Try again shortly.'); });
+      void session.ready.catch(fail);
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
+      });
+      if (signal.aborted) { stream.getTracks().forEach(track => track.stop()); return; }
+      streamRef.current = stream;
+      stream.getAudioTracks()[0]?.addEventListener('ended', () => fail(new Error('The microphone was disconnected.')), { once: true });
+      if (context.state !== 'running') {
+        let deadline;
+        await Promise.race([context.resume(), new Promise((_, reject) => {
+          deadline = setTimeout(() => reject(new Error('Audio was paused. Click Retry to start your microphone.')), 2500);
+        })]).finally(() => clearTimeout(deadline));
+      }
+      signal.throwIfAborted();
+      const source = context.createMediaStreamSource(stream);
+      const analyser = context.createAnalyser();
+      analyser.fftSize = 1024;
+      analyser.smoothingTimeConstant = 0.25;
+      source.connect(analyser);
+      analyserRef.current = analyser;
+      setVoiceActive(true);
+      startCaptureRef.current();
+    } catch (voiceError) { fail(voiceError); }
+  }, [setVoiceActive, shutdown, stopPlayback]);
 
   const toggle = useCallback(() => {
-    if (activeRef.current) shutdown();
+    if (sessionRef.current) shutdown();
     else start();
   }, [shutdown, start]);
 

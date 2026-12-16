@@ -63,7 +63,7 @@ import {
   shouldDeferMissingConversationReset,
 } from '../../services/chatHydration.js';
 
-export default function Sidebar() {
+export default function Sidebar({ onSystemControl }) {
   const { user, logout } = useAuth();
   const userProfile = useUserProfile();
   const {
@@ -691,6 +691,7 @@ export default function Sidebar() {
           </div>
 
           {/* Search */}
+          {window.miraDesktop && <button type="button" className="mx-3 mb-2 px-3 py-2 rounded-xl text-sm text-left" style={{ color: 'var(--text-primary)', background: 'var(--bg-secondary)' }} onClick={() => { setSidebarOpen(false); onSystemControl(); }}>System control</button>}
           <Link to="/voice" className="mx-3 mb-3 px-3 py-2 rounded-xl text-sm" style={{ display: 'block', color: 'var(--text-primary)', background: 'var(--bg-secondary)' }}>Talk to MIRA</Link>
           <div className="px-3 mb-3">
             <div className="relative">

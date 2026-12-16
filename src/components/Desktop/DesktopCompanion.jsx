@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import {
   ExternalLink,
   Maximize2,
+  Mic,
   MessageCircle,
   Minimize2,
   ScreenShare,
@@ -290,6 +291,7 @@ export default function DesktopCompanion() {
             <span>{screenContext ? 'Screen context ready' : 'Ask MIRA anything'}</span>
           </div>
           <div className="desktop-companion-window-actions">
+            {window.miraDesktop?.openVoiceConversation && <button type="button" aria-label="Start voice conversation" title="Talk to MIRA" disabled={runningRef.current} onClick={() => window.miraDesktop.openVoiceConversation().catch(() => {})}><Mic size={15} /></button>}
             <button type="button" onClick={openFullApp} disabled={runningRef.current} aria-label="Open full MIRA"><Maximize2 size={14} /></button>
             <button type="button" onClick={() => updateExpanded(false)} disabled={runningRef.current} aria-label="Collapse MIRA"><Minimize2 size={15} /></button>
           </div>

@@ -7,6 +7,7 @@ import './VoicePage.css';
 
 export default function VoicePage() {
   const current = useRef(null);
+  const locked = useRef(Boolean(window.miraDesktop?.onDesktopLockChange));
   const [status, setStatus] = useState('idle');
   const [error, setError] = useState('');
   const [needsSignIn, setNeedsSignIn] = useState(false);
@@ -27,7 +28,9 @@ export default function VoicePage() {
   useEffect(() => {
     const hide = () => { if (document.hidden) stop(); };
     document.addEventListener('visibilitychange', hide);
-    return () => { document.removeEventListener('visibilitychange', hide); stop(); };
+    const offLock = window.miraDesktop?.onDesktopLockChange?.(value => { locked.current = value; if (value) stop(); });
+    const offVoice = window.miraDesktop?.onOpenVoiceConversation?.(() => { if (!locked.current) void enable(); });
+    return () => { offLock?.(); offVoice?.(); document.removeEventListener('visibilitychange', hide); stop(); };
   }, []);
 
   async function connect(run) {
@@ -61,7 +64,7 @@ export default function VoicePage() {
   }
 
   async function enable() {
-    if (current.current) return;
+    if (current.current || locked.current) return;
     const run = { abort: new AbortController(), connecting: false };
     current.current = run;
     setError(''); setNeedsSignIn(false); setCaption(''); setStatus('preparing');

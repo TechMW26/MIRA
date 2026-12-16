@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { useChatContext } from '../../contexts/ChatContext';
 import Sidebar from '../Sidebar/Sidebar';
 import ChatWindow from '../Chat/ChatWindow';
@@ -8,6 +8,8 @@ import SettingsModal from '../Profile/ProfilePage';
 import DesktopWorkspace from '../Desktop/DesktopWorkspace';
 import ProactiveCenter from '../Chat/ProactiveCenter';
 
+const SystemControlPanel = lazy(() => import('../Desktop/SystemControlPanel'));
+
 export default function MainLayout() {
   const {
     showSettings,
@@ -15,6 +17,8 @@ export default function MainLayout() {
     showWorkspace,
     setShowWorkspace,
   } = useChatContext();
+  const [showControl, setShowControl] = useState(false);
+  useEffect(() => window.miraDesktop?.onOpenVoiceConversation?.(() => setShowControl(false)), []);
   const shellRef = useRef(null);
   const workspaceSplitRef = useRef(null);
   const [workspacePercent, setWorkspacePercent] = useState(() => Number(localStorage.getItem('mira_workspace_width_percent')) || 58);
@@ -81,7 +85,7 @@ export default function MainLayout() {
 
   return (
     <div ref={shellRef} className="app-shell relative flex overflow-hidden" style={{ background: 'var(--bg-primary)' }}>
-      <Sidebar />
+      <Sidebar onSystemControl={() => setShowControl(true)} />
 
       <div className="flex-1 flex flex-col min-w-0 relative z-10">
         <header className="mira-chat-toolbar">
@@ -105,6 +109,7 @@ export default function MainLayout() {
         </div>
       </div>
 
+      {showControl && window.miraDesktop && <Suspense fallback={null}><SystemControlPanel onClose={() => setShowControl(false)} /></Suspense>}
       {showSettings && <SettingsModal onClose={() => setShowSettings(false)} />}
     </div>
   );

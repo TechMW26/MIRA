@@ -3,6 +3,7 @@ import { useChatContext } from '../../contexts/ChatContext';
 import useChat from '../../hooks/useChat';
 import useUserProfile from '../../hooks/useUserProfile';
 import useVoiceConversation from '../../hooks/useVoiceConversation';
+import { desktopWake } from '../../services/desktopWakeController';
 import {
   enqueueConversationPrompt,
   removeConversationPrompt,
@@ -282,7 +283,7 @@ export default function ChatWindow({ onMiraExpressionChange, compact = false }) 
     return sendMessage(content, attachments, ws, options);
   }, [sendMessage]);
 
-  const handleVoiceTranscript = useCallback(async (text, { language } = {}) => {
+  const handleVoiceTranscript = useCallback(async (text, { language, signal, interruptExisting = false } = {}) => {
     language = detectVoiceLanguage(text, language || voiceLanguageRef.current);
     if (language !== voiceLanguageRef.current) {
       voiceLanguageRef.current = language;
@@ -296,7 +297,9 @@ export default function ChatWindow({ onMiraExpressionChange, compact = false }) 
     let shouldClose = false;
     const result = await sendToChat(text, [], false, {
       voice: true,
+      interruptExisting,
       onResponseChunk: (answer, { final = false } = {}) => {
+        if (signal?.aborted) return;
         shouldClose ||= String(answer).includes('[MIRA_END_CONVERSATION]');
         const delivery = expressionForDeliveryCue(answer);
         if (delivery) setVoiceDelivery(delivery);
@@ -307,6 +310,7 @@ export default function ChatWindow({ onMiraExpressionChange, compact = false }) 
         voiceRef.current?.queueSpeech(visibleAnswer, language, final);
       },
     });
+    signal?.throwIfAborted();
     const visibleAnswer = resolveVoiceTurnAnswer(result?.answer, streamedAnswer);
     shouldClose ||= String(result?.answer || '').includes('[MIRA_END_CONVERSATION]');
     if (!visibleAnswer) {
@@ -325,12 +329,15 @@ export default function ChatWindow({ onMiraExpressionChange, compact = false }) 
 
   const voice = useVoiceConversation({
     onTranscript: handleVoiceTranscript,
+    onPartial: setVoiceTranscript,
     onInterrupt: stopGenerating,
     voiceId: MIRA_VOICE_IDS.includes(userProfile.preferences?.voiceId) ? userProfile.preferences.voiceId : undefined,
   });
   voiceRef.current = voice;
 
   const startVoiceMode = useCallback(() => {
+    if (voiceConversationRef.current || desktopLocked.current) return;
+    desktopWake.suspend(true);
     setVoiceTranscript('');
     setVoiceResponse('');
     setVoiceScreenOpen(true);
@@ -345,6 +352,8 @@ export default function ChatWindow({ onMiraExpressionChange, compact = false }) 
   }, []);
 
   const retryVoiceMode = useCallback(() => {
+    if (desktopLocked.current) return;
+    voiceRef.current?.shutdown();
     setVoiceTranscript('');
     setVoiceResponse('');
     voiceRef.current?.start();
@@ -385,6 +394,35 @@ export default function ChatWindow({ onMiraExpressionChange, compact = false }) 
   const usingSharedQueue = Boolean(activeProjectId && currentConversationId);
   const visiblePromptQueue = usingSharedQueue ? sharedPromptQueue : promptQueue;
   const remoteRun = activeConversationRun?.author?.uid !== userProfile.uid ? activeConversationRun : null;
+
+  const desktopLocked = useRef(Boolean(window.miraDesktop?.onDesktopLockChange));
+  const voiceBusy = Boolean(voiceScreenOpen || isGenerating || isStartingChat || remoteRun);
+  const voiceBusyRef = useRef(voiceBusy);
+  voiceBusyRef.current = voiceBusy;
+  const openVoiceRef = useRef(startVoiceMode);
+  openVoiceRef.current = startVoiceMode;
+
+  useEffect(() => {
+    const desktop = window.miraDesktop;
+    if (compact || !userProfile.uid || !desktop?.onDesktopLockChange || !desktop?.onOpenVoiceConversation) return;
+    desktopLocked.current = true;
+    const detach = desktopWake.attach(userProfile.uid, () => {
+      void desktop.openVoiceConversation().catch(() => desktopWake.suspend(desktopLocked.current || voiceBusyRef.current));
+    }, true);
+    const lock = desktop.onDesktopLockChange(locked => {
+      desktopLocked.current = locked;
+      if (locked) closeVoiceMode();
+      desktopWake.suspend(locked || voiceBusyRef.current);
+    });
+    const voiceRequest = desktop.onOpenVoiceConversation(() => {
+      if (!desktopLocked.current && !voiceBusyRef.current) openVoiceRef.current();
+    });
+    return () => { voiceRequest(); lock(); detach(); };
+  }, [compact, userProfile.uid, closeVoiceMode]);
+
+  useEffect(() => {
+    if (!compact && window.miraDesktop?.onDesktopLockChange) desktopWake.suspend(desktopLocked.current || voiceBusy);
+  }, [compact, voiceBusy]);
 
   const queuePrompt = useCallback((content, attachments, ws) => {
     if (!sameChatRoute(readBrowserChatRoute(), { managed: true, projectId: activeProjectId, conversationId: currentConversationId })) {

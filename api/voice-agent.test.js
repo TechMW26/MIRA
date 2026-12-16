@@ -41,3 +41,14 @@ test('only scoped conversation token leaves the server; provider errors are sani
   await assert.rejects(issueVoiceToken({ env: {} }), /not configured/);
   await assert.rejects(issueVoiceToken({ env, fetchImpl: async () => Response.json({}) }), /Could not start/);
 });
+
+test('Scribe tokens are specific to recognition and provider errors stay private', async () => {
+  const { issueRecognitionToken } = await import('./_voiceAgent.js');
+  const env = { ELEVENLABS_API_KEY: 'fixture' };
+  assert.equal(await issueRecognitionToken({ env, fetchImpl: async (url, opts) => {
+    assert.equal(url, 'https://api.elevenlabs.io/v1/single-use-token/realtime_scribe');
+    assert.equal(opts.headers['xi-api-key'], env.ELEVENLABS_API_KEY);
+    return Response.json({ token: 'one-use' });
+  } }), 'one-use');
+  await assert.rejects(issueRecognitionToken({ env, fetchImpl: async () => new Response('provider account details', { status: 403 }) }), /temporarily unavailable/);
+});
