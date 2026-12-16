@@ -1,0 +1,210 @@
+name: Verify and publish MIRA Desktop 1.2.0
+on:
+  push:
+    branches: [codex/mira-v1.2.0-release]
+    paths: [.github/workflows/publish-mira-1-2.yml]
+permissions: {}
+concurrency: mira-desktop-release-1-2
+env:
+  GH_REPO: TechMW26/MIRA
+  WIN: MIRA-1.2.0-Windows-x64-Setup.exe
+  MAC: MIRA-1.2.0-macOS-Universal.dmg
+jobs:
+  scan_clamav:
+    name: Scan both installers and unpacked applications
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    permissions:
+      contents: write
+    env:
+      GH_REPO: TechMW26/MIRA
+      WIN: MIRA-1.2.0-Windows-x64-Setup.exe
+      MAC: MIRA-1.2.0-macOS-Universal.dmg
+    steps:
+      - name: Download only the reviewed release bytes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir installers
+          gh release download v1.2.0 --repo "$GH_REPO" --pattern "$WIN" --pattern "$MAC" --dir installers
+          cd installers
+          printf '%s  %s\n' b0f64401a3191208417c45d350ac7c7ceb024bd2511942b115046d174c218706 "$WIN" 8d65e2e7f2023eb997252fb10d17cfca473caa45a2789c8a2f7656c571122d6b "$MAC" | sha256sum -c -
+      - name: Unpack NSIS and HFS+ without launching either application
+        shell: bash
+        run: |
+          set -euo pipefail
+          z=$(command -v 7zz || command -v 7z)
+          mkdir -p contents/windows contents/mac
+          "$z" x -so "installers/$WIN" '$PLUGINSDIR/app-64.7z' > "$RUNNER_TEMP/windows-payload.7z"
+          "$z" x -bd -y -ocontents/windows "$RUNNER_TEMP/windows-payload.7z" > /dev/null
+          test -s contents/windows/MIRA.exe
+          test -s contents/windows/resources/app.asar.unpacked/desktop/native/bin/mira-control-win32-x64.exe
+          "$z" l -slt "installers/$MAC" > "$RUNNER_TEMP/mac-list.txt"
+          python3 - <<'PY'
+          from pathlib import Path
+          import os
+          root = Path(os.environ['RUNNER_TEMP'])
+          files = []
+          for record in (root / 'mac-list.txt').read_text().split('\n\n'):
+              item = dict(line.split(' = ', 1) for line in record.splitlines() if ' = ' in line)
+              name = item.get('Path', '')
+              if '/MIRA.app/' in name and item.get('Mode', '').startswith('-') and item.get('Alternate Stream') != '+':
+                  assert not name.startswith('/') and '..' not in Path(name).parts
+                  files.append(name)
+          assert any(name.endswith('/MIRA.app/Contents/MacOS/MIRA') for name in files)
+          (root / 'mac-files.txt').write_text('\n'.join(files) + '\n')
+          PY
+          "$z" x -bd -y -scsUTF-8 -ocontents/mac "installers/$MAC" @"$RUNNER_TEMP/mac-files.txt" > /dev/null
+          test -s "contents/mac/MIRA 1.2.0-universal/MIRA.app/Contents/MacOS/MIRA"
+          test -s "contents/mac/MIRA 1.2.0-universal/MIRA.app/Contents/Resources/app.asar"
+      - name: Scan the release files and contents using the pinned official ClamAV database image
+        shell: bash
+        run: |
+          set -euo pipefail
+          image=clamav/clamav@sha256:8681c5ff4167d092926bf9a677d55a52d495850b64284407292f75b81d79c78e
+          docker pull "$image"
+          docker run --rm --network none --entrypoint clamscan "$image" --version
+          docker run --rm --network none --security-opt=no-new-privileges \
+            --mount "type=bind,source=$PWD/installers,target=/installers,readonly" \
+            --mount "type=bind,source=$PWD/contents,target=/contents,readonly" \
+            --entrypoint clamscan "$image" --recursive --infected --fail-if-cvd-older-than=7 \
+            --max-filesize=1900M --max-scansize=3500M --max-scantime=800000 --alert-exceeds-max=yes \
+            --follow-file-symlinks=0 --follow-dir-symlinks=0 /installers /contents | tee "$RUNNER_TEMP/clamav-result.txt"
+          grep -Eq '^Infected files: 0$' "$RUNNER_TEMP/clamav-result.txt"
+          grep -Eq '^Scanned files: [1-9][0-9]+$' "$RUNNER_TEMP/clamav-result.txt"
+          cat "$RUNNER_TEMP/clamav-result.txt" >> "$GITHUB_STEP_SUMMARY"
+
+  scan_defender:
+    name: Check Windows Defender availability and scan when active
+    runs-on: windows-2022
+    timeout-minutes: 18
+    permissions:
+      contents: write
+    env:
+      GH_REPO: TechMW26/MIRA
+      WIN: MIRA-1.2.0-Windows-x64-Setup.exe
+    steps:
+      - name: Inspect installed Windows antivirus
+        id: engine
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $defender = Get-Service WinDefend -ErrorAction SilentlyContinue
+          $active = $false
+          if ($defender -and $defender.Status -eq 'Running' -and (Get-Command Get-MpComputerStatus -ErrorAction SilentlyContinue)) {
+            $status = Get-MpComputerStatus
+            $active = [bool]($status.AntivirusEnabled -and $status.AMServiceEnabled)
+          }
+          if ($active) {
+            "active=true" >> $env:GITHUB_OUTPUT
+            "Microsoft Defender is available on this runner." >> $env:GITHUB_STEP_SUMMARY
+          } else {
+            "active=false" >> $env:GITHUB_OUTPUT
+            "Microsoft Defender is unavailable on this runner. See the mandatory ClamAV job for the Windows scan." >> $env:GITHUB_STEP_SUMMARY
+          }
+      - name: Scan the original Windows setup and check actual Defender detections
+        if: steps.engine.outputs.active == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Path installers | Out-Null
+          gh release download v1.2.0 --repo $env:GH_REPO --pattern $env:WIN --dir installers
+          if ($LASTEXITCODE -ne 0) { throw 'Release download failed.' }
+          $path = (Resolve-Path "installers/$env:WIN").Path
+          $expected = 'b0f64401a3191208417c45d350ac7c7ceb024bd2511942b115046d174c218706'
+          if ((Get-FileHash -Algorithm SHA256 $path).Hash -ne $expected) { throw 'Unexpected installer digest.' }
+          $status = Get-MpComputerStatus
+          if ($status.AntivirusSignatureAge -gt 7) {
+            Update-MpSignature -ErrorAction Stop
+            $status = Get-MpComputerStatus
+          }
+          if (!$status.AntivirusSignatureVersion -or $status.AntivirusSignatureAge -gt 7) { throw 'Defender signatures are unavailable or out of date.' }
+          $mp = Get-ChildItem "$env:ProgramData/Microsoft/Windows Defender/Platform/*/MpCmdRun.exe" -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1 -ExpandProperty FullName
+          if (!$mp) { $mp = "$env:ProgramFiles/Windows Defender/MpCmdRun.exe" }
+          if (!(Test-Path $mp)) { throw 'Defender reported active but MpCmdRun is unavailable.' }
+          $started = Get-Date
+          & $mp -Scan -ScanType 3 -File $path
+          if ($LASTEXITCODE -ne 0) { throw "Defender scan failed or detected a threat (code $LASTEXITCODE)." }
+          $detections = @(Get-MpThreatDetection -ErrorAction Stop | Where-Object { $_.InitialDetectionTime -ge $started -or ($_.Resources -match [regex]::Escape($path)) })
+          if ($detections.Count -gt 0) { throw 'Microsoft Defender recorded a threat detection.' }
+          if ((Get-FileHash -Algorithm SHA256 $path).Hash -ne $expected) { throw 'Defender modified or removed the release artifact.' }
+          "Microsoft Defender $($status.AntivirusSignatureVersion) scanned $env:WIN. No detections." >> $env:GITHUB_STEP_SUMMARY
+  sign:
+    name: Sign and verify both release files
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      id-token: write
+    steps:
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab
+        with:
+          cosign-release: 'v3.1.5'
+      - name: Verify reviewed hashes, sign and attach bundles
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IDENTITY: https://github.com/TechMW26/MIRA/.github/workflows/publish-mira-1-2.yml@refs/heads/codex/mira-v1.2.0-release
+        run: |
+          set -euo pipefail
+          gh release download v1.2.0 --pattern "$MAC" --pattern "$WIN" --pattern SHA256SUMS
+          echo '26e74002a29b840c6e1536bf13e3fb81de4f9d0831cd8d5e75bc135a3abdf6c6  SHA256SUMS' | sha256sum -c -
+          sha256sum -c SHA256SUMS
+          for file in "$MAC" "$WIN"; do
+            if ! gh release download v1.2.0 --pattern "$file.sigstore.json"; then
+              cosign sign-blob --yes --bundle "$file.sigstore.json" "$file"
+              cosign verify-blob --bundle "$file.sigstore.json" --certificate-identity "$IDENTITY" --certificate-oidc-issuer https://token.actions.githubusercontent.com "$file"
+              gh release upload v1.2.0 "$file.sigstore.json"
+            else
+              cosign verify-blob --bundle "$file.sigstore.json" --certificate-identity "$IDENTITY" --certificate-oidc-issuer https://token.actions.githubusercontent.com "$file"
+            fi
+          done
+  publish:
+    name: Publish scanned and signed installers
+    needs: [scan_clamav, scan_defender, sign]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Publish the verified draft at its original source commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release view v1.2.0 --json isDraft,targetCommitish,assets > release.json
+          jq -e --arg mac "$MAC" --arg win "$WIN" '
+            .isDraft and .targetCommitish=="8b99126ca3d3e9e90665c0e184d4a2097196526e" and
+            ([.assets[].name] | sort) == ([$mac,$win,"SHA256SUMS",($mac+".sigstore.json"),($win+".sigstore.json")] | sort) and
+            (.assets | any(.name==$mac and .digest=="sha256:8d65e2e7f2023eb997252fb10d17cfca473caa45a2789c8a2f7656c571122d6b")) and
+            (.assets | any(.name==$win and .digest=="sha256:b0f64401a3191208417c45d350ac7c7ceb024bd2511942b115046d174c218706"))' release.json
+          cat > notes.md <<'NOTES'
+          In the Windows desktop app, press **Ctrl+Alt+Space** from the window you want MIRA to control. Type or dictate a task, review it, and choose **Run task**. Use **Ctrl+Alt+Shift+Esc** or the companion's **Stop control** button to interrupt it.
+
+          ## Downloads
+
+          - **macOS** — the universal DMG supports Intel and Apple Silicon. The application and disk image are signed with Apple Developer ID. Apple notarization is pending. Gatekeeper may block this version.
+          - **Windows** — the setup program installs the x64 desktop app. This build has no Windows Authenticode publisher certificate. SmartScreen may display an unknown-publisher warning.
+
+          ## Verify your download
+
+          Both installers have a Sigstore signature from this repository's release workflow. Download your installer and its matching `.sigstore.json` file. With [Cosign](https://docs.sigstore.dev/cosign/system_config/installation/) installed, run the command for your platform.
+
+          **macOS**
+
+          ```sh
+          cosign verify-blob --certificate-identity 'https://github.com/TechMW26/MIRA/.github/workflows/publish-mira-1-2.yml@refs/heads/codex/mira-v1.2.0-release' --certificate-oidc-issuer https://token.actions.githubusercontent.com --bundle MIRA-1.2.0-macOS-Universal.dmg.sigstore.json MIRA-1.2.0-macOS-Universal.dmg
+          ```
+
+          **Windows PowerShell**
+
+          ```powershell
+          cosign verify-blob --certificate-identity 'https://github.com/TechMW26/MIRA/.github/workflows/publish-mira-1-2.yml@refs/heads/codex/mira-v1.2.0-release' --certificate-oidc-issuer https://token.actions.githubusercontent.com --bundle MIRA-1.2.0-Windows-x64-Setup.exe.sigstore.json MIRA-1.2.0-Windows-x64-Setup.exe
+          ```
+
+          SHA-256 checksums are included. The release includes a malware scan of the downloaded files and extracted application contents. Scan results apply to these exact files at the time of testing.
+          NOTES
+          printf '\n[Release scan and signature checks](https://github.com/TechMW26/MIRA/actions/runs/%s)\n' "$GITHUB_RUN_ID" >> notes.md
+          gh release edit v1.2.0 --notes-file notes.md --draft=false --latest
+          gh release view v1.2.0 --json isDraft,url
