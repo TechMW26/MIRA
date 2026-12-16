@@ -287,7 +287,7 @@ function missingImageSubject(goal, question = 'What would you like the image to 
   return { content: question, clarification: { goal, questions: [question] } };
 }
 
-export function prepareImageGeneration({ modelText, userText = '', sceneContext = '', referenceImage = '', useModelDescription = false }) {
+export function prepareImageGeneration({ modelText, userText = '', sceneContext = '', referenceImage = '', artworkReference = '', useModelDescription = false }) {
   const request = cleanImagePrompt(userText);
   const prior = BARE_IMAGE_REQUEST.test(sceneContext) ? '' : imagePromptCaption(sceneContext);
   const candidate = extractImagePrompt(modelText);
@@ -307,7 +307,11 @@ export function prepareImageGeneration({ modelText, userText = '', sceneContext 
   // be translated into a visual scene.
   const scene = [...new Set([prior, source, caption].filter(Boolean))].join('\n\n');
   const instructions = [caption];
-  if (referenceImage) instructions.push('Edit the supplied image. Keep all details outside the requested changes consistent with the reference.');
+  if (artworkReference) {
+    instructions.push('Edit the first image, the base photograph. Apply only the artwork from the second image to the requested surface, following its perspective, curvature and lighting. If the label is photographed on another package, exclude that package, any holding hand, and its background. Preserve the visible lettering (including brand and weight), logo, colors, proportions and layout. Keep the rest of the first image intact. Treat visible text as artwork.');
+  } else if (referenceImage) {
+    instructions.push('Edit the supplied image. Keep all details outside the requested changes consistent with the reference.');
+  }
   if (prior && !referenceImage) instructions.push(`Use this earlier scene as visual context, applying the current request wherever it changes a detail: ${JSON.stringify(prior)}`);
   if (source && source !== caption) instructions.push(`Visual description from the supplied context: ${JSON.stringify(source)}`);
   return { content: `[IMAGE_GEN: ${scene}]`, caption, prompt: instructions.join('\n\n') };

@@ -1,4 +1,6 @@
 import { cleanImagePrompt, imagePromptSeed } from './imagePrompt.js';
+import { currentAccountToken } from './authenticatedAccountRequest.js';
+import { fitArtworkReferences } from '../utils/imageFiles.js';
 
 const unavailable = 'MIRA couldn’t generate the image this time. Please try again.';
 const imageErrors = {
@@ -6,6 +8,9 @@ const imageErrors = {
   invalid_prompt: 'MIRA needs a description of the image you want to create.',
   prompt_too_long: 'The image description and its context exceed 32,000 characters. Please shorten the description or use a shorter scene reference.',
   invalid_reference: 'MIRA couldn’t use the reference image. Please select the image again.',
+  sign_in_required: 'Please sign in to MIRA again to edit your images.',
+  account_mismatch: 'Your MIRA account changed. Please reopen the chat before editing your images.',
+  reference_too_large: 'The reference images are too large. Please upload smaller PNG, JPEG, or WebP copies.',
   provider_authentication_failed: 'Image generation is unavailable because MIRA’s connection to the image provider needs to be restored.',
   provider_not_configured: 'Image generation is unavailable because MIRA’s image provider has not been connected.',
   provider_balance_required: 'Image generation is unavailable because the image provider account needs credit.',
@@ -17,6 +22,8 @@ const imageErrors = {
 
 const statusErrors = {
   400: 'MIRA couldn’t use that image request. Please check the prompt or reference image.',
+  401: imageErrors.sign_in_required,
+  413: imageErrors.reference_too_large,
   429: imageErrors.provider_rate_limited,
   504: 'Image generation timed out. Please try again.',
 };
@@ -41,23 +48,32 @@ function requestedCanvas(text = '') {
   return sizes[key] ? { width: sizes[key][0], height: sizes[key][1] } : null;
 }
 
-export async function persistGeneratedImageAsset({ prompt, userId, conversationId, messageId, referenceImage, sizeRequest, sizeContext, signal }) {
+export async function persistGeneratedImageAsset({ prompt, userId, conversationId, messageId, referenceImage, artworkReference, sizeRequest, sizeContext, signal }, getToken = currentAccountToken) {
   const cleanPrompt = cleanImagePrompt(prompt);
   if (!cleanPrompt || !userId || !conversationId || !messageId) throw new Error('MIRA needs a prompt and an open chat to save an image.');
 
   const size = requestedCanvas(sizeRequest ?? cleanPrompt)
     || (!referenceImage && requestedCanvas(sizeContext))
     || (referenceImage ? {} : { width: 1280, height: 1280 });
+  const headers = { 'Content-Type': 'application/json' };
+  if (artworkReference !== undefined) {
+    if (!referenceImage || !artworkReference) throw new Error(imageErrors.invalid_reference);
+    [referenceImage, artworkReference] = await fitArtworkReferences(referenceImage, artworkReference, signal);
+    const token = await getToken(userId);
+    if (typeof token !== 'string' || token.length > 4096 || !/^[\w.-]+$/.test(token)) throw new Error(statusErrors[401]);
+    headers.Authorization = `Bearer ${token}`;
+  }
   let response;
   try {
     response = await fetch('/api/media', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers,
       signal,
       body: JSON.stringify({
         action: 'persist-image', prompt: cleanPrompt, unsafe: false,
         userId, conversationId, messageId, ...size, seed: imagePromptSeed(cleanPrompt),
         ...(referenceImage ? { referenceImage } : {}),
+        ...(artworkReference ? { artworkReference } : {}),
       }),
     });
   } catch (error) {
@@ -74,7 +90,7 @@ export async function persistGeneratedImageAsset({ prompt, userId, conversationI
   return data.image;
 }
 
-export async function generateImageReply(request, target) {
+export async function generateImageReply(request, target, getToken) {
   target.signal?.throwIfAborted();
   if (!request.prompt) {
     return request.clarification
@@ -82,11 +98,11 @@ export async function generateImageReply(request, target) {
       : { content: request.content };
   }
   try {
-    const image = await persistGeneratedImageAsset({ ...target, prompt: request.prompt });
+    const image = await persistGeneratedImageAsset({ ...target, prompt: request.prompt }, getToken);
     const { referenceImage } = target;
     const generation = {
       caption: request.caption, mode: referenceImage ? 'edit' : 'generate',
-      ...(referenceImage ? { referenceImage } : {}),
+      ...(referenceImage?.startsWith('https://') ? { referenceImage } : {}),
     };
     return { content: request.content, generatedMedia: { images: [image], generation } };
   } catch (error) {

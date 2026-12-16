@@ -1,9 +1,37 @@
-import { decodeImageResponse } from './_generatedImageBytes.js';
+import { decodeImageResponse, detectImageMime } from './_generatedImageBytes.js';
 import { validatePublicHttpUrl } from './_publicUrl.js';
 
 const origin = 'https://ai-gateway.vercel.sh/v1/images';
 const preferredModel = 'microsoft/mai-image-2.7';
 const fallbackModel = 'bfl/flux-2-max';
+const MAX_INLINE_BYTES = 3_000_000;
+
+// Inline artwork belongs only to this edit. Pass the original bytes directly
+// to the provider without creating a second public blob or storing base64 in chat.
+export function artworkEditSources(base, artwork) {
+  let remainingBytes = MAX_INLINE_BYTES;
+  const sources = [];
+  for (const value of [base, artwork]) {
+    if (typeof value !== 'string' || !value) return null;
+    if (value.startsWith('data:')) {
+      const prefix = /^data:(image\/(?:png|jpeg|webp));base64,/.exec(value);
+      if (!prefix) return null;
+      const encoded = value.slice(prefix[0].length);
+      if (!encoded.length || encoded.length > 4 * Math.ceil(remainingBytes / 3)
+          || encoded.length % 4 !== 0 || !/^[a-zA-Z0-9+/]+={0,2}$/.test(encoded)) return null;
+      const bytes = Buffer.from(encoded, 'base64');
+      if (bytes.length > remainingBytes || detectImageMime(bytes) !== prefix[1]) return null;
+      remainingBytes -= bytes.length;
+      sources.push(value);
+    } else {
+      if (value.length > 4096) return null;
+      const url = validatePublicHttpUrl(value);
+      if (url?.protocol !== 'https:' || !/[.:]/.test(url.hostname.replace(/\.$/, ''))) return null;
+      sources.push(url.href);
+    }
+  }
+  return sources[0] === sources[1] ? null : sources;
+}
 
 export function gatewayImageToken(req) {
   const platformToken = process.env.VERCEL === '1' ? req?.headers?.get('x-vercel-oidc-token') : '';
@@ -34,13 +62,14 @@ function rejectionCode(status, error) {
   return 'gateway_request_failed';
 }
 
-export async function generateGatewayImage({ token, prompt, width, height, referenceImage, signal }) {
-  const editing = Boolean(referenceImage);
-  if (editing && (!validatePublicHttpUrl(referenceImage) || !referenceImage.startsWith('https://'))) {
+export async function generateGatewayImage({ token, prompt, width, height, referenceImage, artworkSources, signal }) {
+  const sources = artworkSources || (referenceImage ? [referenceImage] : []);
+  const editing = sources.length > 0;
+  if (!artworkSources && editing && (!validatePublicHttpUrl(referenceImage) || !referenceImage.startsWith('https://'))) {
     throw gatewayError(400, 'invalid_reference');
   }
   const input = {
-    ...(editing ? { images: [{ image_url: referenceImage }] } : {}),
+    ...(editing ? { images: sources.map(image_url => ({ image_url })) } : {}),
     ...(width && height ? { size: `${width}x${height}` } : {}),
   };
   for (const model of [preferredModel, fallbackModel]) {

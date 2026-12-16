@@ -56,20 +56,21 @@ export function getMostRecentAssistantMessage(history = []) {
   return null;
 }
 
+export function generatedImageContext(message) {
+  if (message?.role !== 'assistant' || message.workspaceHistory || message.webPage || message.promptContent
+    || message.isStreaming || message.interrupted) return null;
+  const image = message.generatedMedia?.images?.[0];
+  const marker = extractImagePrompt(message.content);
+  if (!image && !marker) return null;
+  const prompt = imagePromptCaption(marker || message.generatedMedia?.generation?.caption || image?.prompt || '');
+  const referenceImage = String(image?.url || (marker && typeof message.image === 'string' ? message.image : '') || '').trim();
+  return { prompt, referenceImage };
+}
+
 export function getPreviousGeneratedImageContext(history = []) {
   for (let index = history.length - 1; index >= 0; index -= 1) {
-    const message = history[index];
-    if (message?.role !== 'assistant') continue;
-    const content = String(message?.promptContent || message?.content || '');
-    const prompt = imagePromptCaption(extractImagePrompt(content));
-    if (!prompt) continue;
-    const generatedImage = message?.generatedMedia?.images?.[0];
-    const referenceImage = typeof generatedImage?.url === 'string'
-      ? generatedImage.url.trim()
-      : typeof message?.image === 'string'
-        ? message.image.trim()
-        : '';
-    return { prompt, referenceImage };
+    const context = generatedImageContext(history[index]);
+    if (context) return context;
   }
   return null;
 }

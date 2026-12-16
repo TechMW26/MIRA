@@ -29,17 +29,18 @@ export async function currentAccountToken(uid, dependencies = {}) {
   }
 }
 
-export async function authenticatedAccountRequest({ endpoint, uid, action, fields, signal, signInError, unavailableError }, dependencies = {}) {
+export async function authenticatedAccountRequest({ endpoint, uid, action, fields, signal, signInError, unavailableError, bearer = false, timeoutMs = 25_000 }, dependencies = {}) {
   const session = await accountSession(uid, dependencies);
-  const requestSignal = AbortSignal.any([AbortSignal.timeout(25_000), ...(signal ? [signal] : [])]);
+  const requestSignal = AbortSignal.any([AbortSignal.timeout(timeoutMs), ...(signal ? [signal] : [])]);
   let renewToken = false, retriedRead = false;
   for (;;) {
     requestSignal.throwIfAborted();
     const sessionToken = await session.token(renewToken);
-    if (!sessionToken) throw new Error(signInError);
+    if (!sessionToken || (bearer && (sessionToken.length > 4096 || !/^[\w.-]+$/.test(sessionToken)))) throw new Error(signInError);
     const response = await (dependencies.fetchImpl || fetch)(endpoint, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'same-origin',
-      body: JSON.stringify({ ...fields, action, sessionToken }), signal: requestSignal,
+      method: 'POST', credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json', ...(bearer ? { Authorization: 'Bearer ' + sessionToken } : {}) },
+      body: JSON.stringify({ ...fields, action, ...(!bearer && { sessionToken }) }), signal: requestSignal,
     });
     const result = await response.json().catch(() => null);
     session.checkOwner();

@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  attachedArtworkTarget,
   isFactBasedQuestion,
   isImageCapabilityQuestion,
   isNonGenerationMediaRequest,
@@ -8,6 +9,22 @@ import {
   processQuery,
   shouldUseModelThinking,
 } from './engine.js';
+
+test('a request to apply uploaded artwork identifies the target from the current instruction', () => {
+  for (const [request, target] of [
+    [String.raw`Now add this lable to the \candle please !`, 'the candle'],
+    ['Could you put my attached logo onto the amber jar?', 'the amber jar'],
+    ['Please apply the uploaded artwork on the previous picture.', 'the previous picture'],
+  ]) {
+    assert.equal(attachedArtworkTarget(request), target);
+    assert.equal(processQuery(request, true).interpretation.route, 'image');
+  }
+  for (const request of ['What does this label say?', 'How do I add this logo to a bottle?',
+    'Put this label on my form field', 'Add this logo to the video', 'Edit this uploaded image to make it brighter',
+    'Write a caption about adding this artwork to the candle', 'Add a handwritten label to this photo']) {
+    assert.equal(attachedArtworkTarget(request), '', request);
+  }
+});
 
 test('requires web validation for fact-based questions, including conversational wrappers', () => {
   assert.equal(processQuery('Explain how gravity works').needsSearch, true);

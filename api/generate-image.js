@@ -1,5 +1,5 @@
 export const config = { maxDuration: 120 };
-import { gatewayImageToken, generateGatewayImage } from './_gatewayImage.js';
+import { artworkEditSources, gatewayImageToken, generateGatewayImage } from './_gatewayImage.js';
 import { decodeImageResponse } from './_generatedImageBytes.js';
 import { guardRequest } from './_requestSecurity.js';
 
@@ -124,7 +124,7 @@ function upstreamFailureResponse(status, code) {
   }
 }
 
-export async function generateImageResponse({ prompt, width, height, referenceImage = '', signal, gatewayToken = gatewayImageToken() }) {
+export async function generateImageResponse({ prompt, width, height, referenceImage = '', artworkReference, signal, gatewayToken = gatewayImageToken() }) {
   const rawPrompt = String(prompt || '').trim();
   if (rawPrompt.length > MAX_PROMPT_CHARS) {
     return failureResponse(400, 'prompt_too_long', 'The image description exceeds the provider limit of 32,000 characters.');
@@ -139,7 +139,15 @@ export async function generateImageResponse({ prompt, width, height, referenceIm
     return failureResponse(400, 'prompt_blocked', 'This prompt is blocked by the image safety policy.');
   }
 
-  const normalizedReference = normalizeReferenceImage(referenceImage);
+  const artworkEdit = artworkReference !== undefined;
+  const artworkSources = artworkEdit ? artworkEditSources(referenceImage, artworkReference) : undefined;
+  if (artworkEdit && !artworkSources) {
+    return failureResponse(400, 'invalid_reference', 'Two valid images are required: the original image and the artwork.');
+  }
+  if (artworkEdit && !gatewayToken) {
+    return failureResponse(503, 'provider_not_configured', 'The image editing provider is not configured.');
+  }
+  const normalizedReference = artworkEdit ? artworkSources[0] : normalizeReferenceImage(referenceImage);
   if (normalizedReference === null) {
     return failureResponse(400, 'invalid_reference', 'The reference image URL is invalid.');
   }
@@ -152,6 +160,7 @@ export async function generateImageResponse({ prompt, width, height, referenceIm
     prompt: rawPrompt,
     ...(!normalizedReference || (width && height) ? boundedDimensions(width, height, gatewayToken ? 768 : 512) : {}),
     referenceImage: normalizedReference,
+    artworkSources,
     signal: generationSignal,
   };
   try {
@@ -163,7 +172,7 @@ export async function generateImageResponse({ prompt, width, height, referenceIm
       } catch (error) {
         // Only explicit account rejections establish that generation never began.
         const accessRejected = ['gateway_credential_rejected', 'gateway_balance_required', 'model_entitlement_required'].includes(error?.code);
-        if (!pollinationsKey || !accessRejected) throw error;
+        if (artworkEdit || !pollinationsKey || !accessRejected) throw error;
       }
     }
     if (!pollinationsKey) {
@@ -190,6 +199,9 @@ export async function GET(req) {
   const guarded = guardRequest(req, { limit: 12, windowMs: 60_000, key: 'generate-image' });
   if (guarded) return guarded;
   const { searchParams } = new URL(req.url);
+  if (searchParams.has('artworkReference')) {
+    return failureResponse(400, 'invalid_reference', 'Submit artwork edits through the authenticated media endpoint.');
+  }
   return generateImageResponse({
     prompt: searchParams.get('prompt'),
     width: searchParams.get('width'),

@@ -352,6 +352,18 @@ export function isNonGenerationMediaRequest(text = '') {
   return isImageCapabilityQuestion(text) || isOtherMediaTask(mediaRequestParts(text));
 }
 
+// The attachment supplies the artwork. The object following "onto"/"to" names
+// the separate base image, even when the user never says the word "image".
+export function attachedArtworkTarget(text = '') {
+  const normalized = mediaRequestText(text).replace(/^(?:(?:now|then|also|next)[, ]+)+/, '')
+    .replace(/\\(?=[\p{L}])/gu, '').replace(/\blable\b/g, 'label');
+  const parts = mediaRequestParts(normalized);
+  if (isOtherMediaTask(parts)) return '';
+  const match = /^(?:add|apply|place|put|paste|stick|attach|overlay|wrap|use)\s+(?:(?:this|that|the|my|our|supplied|attached|uploaded|brand|product)\s+)+(?:label|logo|sticker|decal|artwork|graphic|design)\s+(?:to|on(?:to)?|over|around)\s+(.+)/.exec(parts.request);
+  if (!match || SOFTWARE_OUTPUT.test(match[1]) || /\b(?:video|reel|clip|animation|document|pdf|slide|presentation|email|spreadsheet|form|button|field|folder|file|code|template)\b/.test(match[1])) return '';
+  return match[1].split(/[,;.!?]|\s+(?:please|and|with|while|keeping|from|in the (?:last|previous|earlier))\b/, 1)[0].trim();
+}
+
 function requestedMediaIntent(text) {
   const parts = mediaRequestParts(text);
   const { action, request, subject, output, wantsObject } = parts;
@@ -414,7 +426,8 @@ export function isImageGenerationRequest(text = '') {
 }
 
 export function interpretUserPrompt(text = '', hasImages = false) {
-  const classification = classifyQuery(text);
+  const artworkTarget = hasImages ? attachedArtworkTarget(text) : '';
+  const classification = artworkTarget ? { intent: 'image', complexity: 'low' } : classifyQuery(text);
   const codeIntent = classification.intent === 'code' && detectCodeIntent(text);
   const imageIntent = classification.intent === 'image';
   const videoIntent = classification.intent === 'video';
@@ -425,6 +438,7 @@ export function interpretUserPrompt(text = '', hasImages = false) {
     imageIntent,
     videoIntent,
     hasImages,
+    ...(artworkTarget ? { artworkTarget } : {}),
     route: codeIntent ? 'code' : videoIntent ? 'video' : imageIntent ? 'image' : 'chat',
   };
 }

@@ -21,19 +21,40 @@ test('extracts only the explicit vision search anchor', () => {
   assert.equal(extractVisionSearchAnchor('SEARCH_ANCHOR: NONE'), '');
 });
 
-test('routes image analysis to the dedicated endpoint', async () => {
-  const originalFetch = globalThis.fetch;
+test('routes image analysis through the account-bound dedicated endpoint', async () => {
   let request;
-  globalThis.fetch = async (url, options) => {
-    request = { url, body: JSON.parse(options.body) };
-    return new Response(JSON.stringify({ result: 'Visible details' }), { status: 200 });
+  const dependencies = {
+    readUser: () => ({ uid: 'a' }), getAuth: async () => null, readToken: () => 'fixture-token',
+    fetchImpl: async (url, options) => {
+      request = { url, options, body: JSON.parse(options.body) };
+      return Response.json({ result: 'Visible details' });
+    },
   };
-  try {
-    const result = await analyzeImage('Describe this', 'YWJj', 'image/jpeg');
-    assert.deepEqual(result, { result: 'Visible details' });
-    assert.equal(request.url, '/api/analyze');
-    assert.equal(request.body.images.length, 1);
-  } finally {
-    globalThis.fetch = originalFetch;
+  const result = await analyzeImage('Describe this', 'YWJj', 'image/jpeg', dependencies);
+  assert.deepEqual(result, { result: 'Visible details' });
+  assert.equal(request.url, '/api/analyze');
+  assert.equal(request.options.headers.Authorization, 'Bearer fixture-token');
+  assert.equal(request.body.accountId, 'a');
+  assert.equal(request.body.images.length, 1);
+  assert.doesNotMatch(request.options.body, /fixture-token/);
+});
+
+test('signed-out and oversized stored credentials never send image data', async () => {
+  const input = { getAuth: async () => null, fetchImpl: () => assert.fail('Unexpected network request') };
+  for (const [uid, token] of [['', ''], ['a', 'x'.repeat(5000)]]) {
+    await assert.rejects(analyzeImage('Describe this', 'YWJj', 'image/png', {
+      ...input, readUser: () => ({ uid }), readToken: () => token,
+    }), /sign in/i);
   }
+});
+
+test('an account switch while an image is being analyzed discards its private result', async () => {
+  let uid = 'a';
+  await assert.rejects(analyzeImage('Describe this', 'YWJj', 'image/png', {
+    readUser: () => ({ uid }), getAuth: async () => null, readToken: () => 'fixture-token',
+    fetchImpl: async () => {
+      uid = 'b';
+      return Response.json({ result: 'Account A private result' });
+    },
+  }), /account changed/i);
 });

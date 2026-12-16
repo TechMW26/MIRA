@@ -334,3 +334,61 @@ test('invalid edit references are rejected before a gateway request', async (t) 
   assert.equal((await response.json()).code, 'invalid_reference');
   assert.equal(provider.mock.callCount(), 0);
 });
+
+const artwork = 'data:image/png;base64,' + PNG;
+const base = 'https://blob.example/previous.png';
+
+test('sends the base followed by the original artwork to each eligible gateway edit model', async t => {
+  const provider = t.mock.method(globalThis, 'fetch', async (url, { body }) => {
+    assert.equal(new URL(url).pathname, '/v1/images/edits');
+    const edit = JSON.parse(body);
+    assert.deepEqual(edit.images, [{ image_url: base }, { image_url: artwork }]);
+    assert.equal(edit.size, undefined);
+    if (edit.model === 'microsoft/mai-image-2.7') {
+      return Response.json({ error: {
+        type: 'no_providers_available', message: 'Free tier users do not have access to this model.',
+      } }, { status: 403 });
+    }
+    return Response.json({ data: [{ b64_json: PNG }] });
+  });
+  const response = await generateImageResponse({
+    prompt: 'Apply the supplied label to the jar.', referenceImage: base, artworkReference: artwork, gatewayToken: 'test',
+  });
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('x-mira-image-mode'), 'edit');
+  assert.equal(response.headers.get('x-mira-image-model'), 'bfl/flux-2-max');
+  assert.equal(provider.mock.callCount(), 2);
+});
+
+test('never sends an artwork edit to a provider that only receives one reference', async t => {
+  const provider = t.mock.method(globalThis, 'fetch', () => Response.json({
+    error: { type: 'authentication_error' },
+  }, { status: 401 }));
+  const input = { prompt: 'Apply the label.', referenceImage: base, artworkReference: artwork };
+  const unconfigured = await generateImageResponse({ ...input, gatewayToken: '' });
+  assert.equal(unconfigured.status, 503);
+  assert.equal(provider.mock.callCount(), 0);
+  const rejected = await generateImageResponse({ ...input, gatewayToken: 'test' });
+  assert.equal(rejected.status, 503);
+  assert.equal(provider.mock.callCount(), 1);
+});
+
+test('rejects incomplete, unsupported, oversized and restricted references before provider calls', async t => {
+  const provider = t.mock.method(globalThis, 'fetch', assert.fail);
+  const pngBytes = Buffer.concat([Buffer.from(PNG, 'base64'), Buffer.alloc(1_500_000)]);
+  const largeBase = 'data:image/png;base64,' + pngBytes.toString('base64');
+  pngBytes[pngBytes.length - 1] = 1;
+  for (const [referenceImage, artworkReference] of [
+    ['', artwork], [base, ''], [base, null], [base, []], [base, base],
+    ['http://10.0.0.5/base.jpg', artwork], [base, 'https://user:pass@blob.example/label.png'],
+    [base, 'data:image/svg+xml;base64,PHN2Zy8+'], [base, 'data:image/jpeg;base64,' + PNG],
+    [base, 'data:image/png;base64,invalid'], [largeBase, 'data:image/png;base64,' + pngBytes.toString('base64')],
+  ]) {
+    const response = await generateImageResponse({ prompt: 'Apply this label.', referenceImage, artworkReference, gatewayToken: 'test' });
+    assert.equal(response.status, 400);
+    assert.equal((await response.json()).code, 'invalid_reference');
+  }
+  const query = await GET(new Request('https://example.test/api/generate-image?prompt=apply+the+label&artworkReference=label'));
+  assert.equal(query.status, 400);
+  assert.equal(provider.mock.callCount(), 0);
+});

@@ -28,9 +28,9 @@ function mockImageProvider(t, responder) {
   })));
 }
 
-function mediaRequest() {
+function mediaRequest(body = requestBody, headers = {}) {
   return new Request('https://example.test/api/media', {
-    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(requestBody),
+    method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body),
   });
 }
 
@@ -144,4 +144,55 @@ test('an oversized image description is reported before any provider call', asyn
   assert.equal(response.status, 400);
   assert.equal((await response.json()).code, 'prompt_too_long');
   assert.equal(provider.mock.callCount(), 0);
+});
+
+const labelEdit = {
+  ...requestBody, referenceImage: 'https://store.public.blob.vercel-storage.com/generated/test-user/test-chat/previous.png',
+  artworkReference: 'data:image/png;base64,' + imageBytes.toString('base64'),
+};
+
+test('requires a verified matching account before handing either image to the provider', async t => {
+  setTestEnv(t, 'VITE_FIREBASE_API_KEY', 'fixture');
+  const network = mockImageProvider(t, url => {
+    assert.equal(new URL(url).hostname, 'identitytoolkit.googleapis.com');
+    return Response.json({ users: [{ localId: 'test-user' }] });
+  });
+  assert.equal((await POST(mediaRequest(labelEdit))).status, 401);
+  assert.equal(network.mock.callCount(), 0);
+  const headers = { Authorization: 'Bearer fixture' };
+  assert.equal((await POST(mediaRequest({ ...labelEdit, userId: 'other' }, headers))).status, 403);
+  assert.equal((await POST(mediaRequest({ ...labelEdit, referenceImage: labelEdit.referenceImage.replace('test-user', 'other') }, headers))).status, 403);
+  assert.equal((await POST(mediaRequest({ ...labelEdit, artworkReference: labelEdit.referenceImage.replace('test-user', 'other') }, headers))).status, 403);
+  // A matching account reaches validation before generation; missing artwork cannot become a one-image edit.
+  const empty = await POST(mediaRequest({ ...labelEdit, artworkReference: '' }, headers));
+  assert.equal(empty.status, 400);
+  assert.equal((await empty.json()).code, 'invalid_reference');
+  assert.equal(network.mock.callCount(), 4);
+});
+
+test('caps streamed media requests without a content-length header before authentication', async t => {
+  const network = t.mock.method(globalThis, 'fetch', assert.fail);
+  const response = await POST(mediaRequest({ ...labelEdit, artworkReference: 'a'.repeat(4_100_001) }));
+  assert.equal(response.status, 413);
+  assert.equal(network.mock.callCount(), 0);
+});
+
+test('two-reference edits store only the output and omit uploaded source bytes from chat metadata', async t => {
+  const provider = mockImageProvider(t);
+  const base = 'data:image/jpeg;base64,' + Buffer.from([255, 216, 255, 1]).toString('base64');
+  const writes = [];
+  const response = await handlePersistImage({ ...labelEdit, referenceImage: base }, {
+    gatewayToken: 'test', save: async (path, bytes) => {
+      writes.push(Buffer.from(bytes));
+      return { url: 'https://blob.example.test/' + path };
+    },
+  });
+  assert.equal(response.status, 200);
+  assert.deepEqual(writes, [imageBytes]);
+  assert.deepEqual(JSON.parse(provider.mock.calls[0].arguments[1].body).images, [
+    { image_url: base }, { image_url: labelEdit.artworkReference },
+  ]);
+  const payload = await response.json();
+  assert.equal(payload.image.mode, 'edit');
+  assert.doesNotMatch(JSON.stringify(payload), /base64|artworkReference|referenceImage/);
 });

@@ -6,6 +6,18 @@ import { pendingClarification } from './clarification.js';
 
 const request = { prompt: 'A flying elephant', userId: 'test-user', conversationId: 'chat', messageId: 'turn' };
 
+test('a missing artwork reference or signed-in account cannot fall back to a one-image edit', async t => {
+  const calls = t.mock.method(globalThis, 'fetch', () => assert.fail('no media call should be sent'));
+  const referenceImage = 'https://example.org/candle.png';
+  for (const artworkReference of ['', null]) {
+    await assert.rejects(persistGeneratedImageAsset({ ...request, referenceImage, artworkReference }), /reference image/);
+  }
+  for (const token of [null, 'malformed token', 'a'.repeat(4097)]) {
+    await assert.rejects(persistGeneratedImageAsset({ ...request, referenceImage, artworkReference: 'data:image/png;base64,YQ==' }, async () => token), /sign in/i);
+  }
+  assert.equal(calls.mock.callCount(), 0);
+});
+
 test('a missing image subject resumes in the same chat and submits only the completed request', async t => {
   const ask = 'Create an image';
   const answer = 'A coffee candle with a dark amber jar';

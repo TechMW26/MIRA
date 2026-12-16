@@ -113,6 +113,7 @@ import {
 } from '../services/imagePrompt.js';
 import { prepareContextualImageGeneration } from '../services/imageBriefRefinement.js';
 import { generateImageReply } from '../services/generatedImage.js';
+import { resolveArtworkEdit } from '../services/imageArtworkEdit.js';
 import {
   buildAssistantIdentityResponse,
   buildGreetingResponse,
@@ -1534,7 +1535,9 @@ export default function useChat() {
           pendingQuestion = null;
         }
         const exchanges = clarificationExchanges(pendingQuestion, content);
-        const routingGoal = pendingQuestion?.goal || content;
+        const artworkEdit = !pendingQuestion && !options.webPage && !options.promptContent && !textAttachments.length && !options.taskRequested
+          ? resolveArtworkEdit(content, imageAttachments, historySource, { userId: user.uid, conversationId: convId }) : null;
+        const routingGoal = pendingQuestion?.goal || artworkEdit?.request || content;
         const resumeTask = pendingQuestion?.task === true;
         const hasImages = imageAttachments.length > 0;
         const engineResult = processQuery(routingGoal, hasImages);
@@ -1550,7 +1553,7 @@ export default function useChat() {
           hasImages,
           needsSearch: Boolean(engineResult.needsSearch),
         });
-        let wantsImageGeneration = promptInterpretation.imageIntent === true;
+        let wantsImageGeneration = Boolean(artworkEdit) || promptInterpretation.imageIntent === true;
         let wantsVideoGeneration = promptInterpretation.videoIntent === true;
         const simpleGreeting = !pendingQuestion && !hasImages && attachments.length === 0 && isSimpleGreeting(content);
         const assistantIdentityQuestion = !pendingQuestion && !hasImages
@@ -1936,7 +1939,7 @@ export default function useChat() {
         let enhancedContent = '';
         const previousAssistant = [...historySource].reverse().find((m) => m?.role === 'assistant');
         const followingClarification = Boolean(pendingQuestion || previousAssistant?.isClarification);
-        const enhancerEligible = !comparison && !followingClarification && !wantsImageRefinementFollowup && shouldRunEnhancer({
+        const enhancerEligible = !comparison && !artworkEdit && !followingClarification && !wantsImageRefinementFollowup && shouldRunEnhancer({
           content,
           interpretation: promptInterpretation,
           hasImages,
@@ -1980,19 +1983,27 @@ export default function useChat() {
           }
         }
 
-        const referenceImage = wantsImageRefinementFollowup ? previousImageReference : '';
-        const imageScene = pendingQuestion?.imageSubject ? pendingQuestion.goal
+        const referenceImage = artworkEdit?.referenceImage || (wantsImageRefinementFollowup ? previousImageReference : '');
+        const artworkReference = artworkEdit?.artworkReference;
+        const imageScene = artworkEdit ? artworkEdit.sceneContext : pendingQuestion?.imageSubject ? pendingQuestion.goal
           : wantsImageRefinementFollowup ? previousImagePrompt : imageSceneContext;
         const deliverImage = async (modelText, useModelDescription) => {
+          if (artworkEdit?.question) {
+            return {
+              content: artworkEdit.question,
+              ...(artworkEdit.needsArtworkBase ? { needsArtworkBase: true } : {}),
+              ...(artworkEdit.needsArtworkOrder ? { needsArtworkOrder: true } : {}),
+            };
+          }
           const signal = researchController.signal;
           const prepared = await prepareContextualImageGeneration({
-            userText: content, modelText, sceneContext: imageScene, referenceImage, useModelDescription,
+            userText: artworkEdit?.request || content, modelText, sceneContext: imageScene, referenceImage, artworkReference, useModelDescription,
             userRequirements, refineScene: !pendingQuestion && !useModelDescription,
           }, { signal });
           signal.throwIfAborted();
           return generateImageReply(prepared, {
-            userId: user.uid, conversationId: convId, messageId: assistantMsgId, referenceImage, signal,
-            sizeRequest: content, sizeContext: imageScene,
+            userId: user.uid, conversationId: convId, messageId: assistantMsgId, referenceImage, artworkReference, signal,
+            sizeRequest: artworkEdit?.request || content, sizeContext: imageScene,
           });
         };
         const deliverDocument = async (body, fields = {}) => {
@@ -2047,7 +2058,7 @@ export default function useChat() {
 
         // A complete visual brief can go straight to the image provider. Keep
         // the model-assisted path for turns that require interpreting a source.
-        const imageNeedsInterpretation = Boolean(attachments.length || options.webPage || options.promptContent
+        const imageNeedsInterpretation = !artworkEdit && Boolean(attachments.length || options.webPage || options.promptContent
           || enhancedContent || (pendingQuestion && !pendingQuestion.imageSubject) || explicitlyRequestsExternalSearch || websiteInspectionRequest);
         if (wantsImageGeneration && !wantsVideoGeneration && !desktopWorkspaceRequest.active && !imageNeedsInterpretation) {
           if (!isCurrentRun()) return;

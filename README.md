@@ -8,7 +8,7 @@ A conversational, research, vision, and media assistant backed by MIRA and DeepS
 - **Automatic internet research** — Deterministic routing plus model-requested live search with citations
 - **Chat Interface** — Streaming responses, markdown rendering, syntax-highlighted code
 - **Permission-gated Chrome MCP inspection** — Agents can request structured website documentation only after user approval
-- **Image Analysis** — Pollinations vision (OpenAI-compatible API)
+- **Image Analysis** — Signed-in users can analyze attachments and approved screen captures. MIRA uses GPT-4o mini through its project gateway, or Pollinations when no gateway credential is configured.
 - **Image Generation** — MAI-Image-2.7 creates images and edits a reference image through Vercel AI Gateway. FLUX.2 Max handles requests when the gateway model is unavailable to the team or MIRA uses its Pollinations connection. Each saved image records the model that produced it.
 - **Project Management** — Organize conversations into projects
 - **Authentication** — Email/password registration and login via Firebase
@@ -45,12 +45,12 @@ BRAVE_SEARCH_API_KEY=
 GOOGLE_SEARCH_API_KEY=
 GOOGLE_SEARCH_CX=
 
-# Pollinations image/video generation, image analysis, and desktop coding fallback (server-side key)
+# Pollinations image/video generation, standalone image analysis, and desktop coding fallback (server-side key)
 POLLINATIONS_API_KEY=
 POLLINATIONS_VIDEO_MODEL=wan-pro
 POLLINATIONS_VISION_MODEL=openai
 
-# Image generation uses project OIDC on Vercel. For the same model locally, set a server-side gateway key.
+# Image generation and analysis use project OIDC on Vercel. For local gateway access, set a server-side key.
 AI_GATEWAY_API_KEY=
 
 # Primary web chat provider (OpenAI-compatible). Falls back to DeepSeek.
@@ -80,7 +80,7 @@ MIRA_DESKTOP_CODING_PROVIDER=deepseek
 - **Backend:** Vercel Serverless Functions (Edge Runtime)
 - **Database:** Firebase Realtime Database
 - **Auth:** Custom auth via Firebase RTB (SHA-256 hashed passwords)
-- **AI:** MIRA (OpenAI-compatible endpoint) for primary chat with DeepSeek Flash as fallback, DeepSeek Pro plus Pollinations for coding workspaces, Vercel AI Gateway for image generation and edits, and Pollinations for video generation, image analysis and fallback image generation
+- **AI:** MIRA (OpenAI-compatible endpoint) for primary chat with DeepSeek Flash as fallback, DeepSeek Pro plus Pollinations for coding workspaces, Vercel AI Gateway for image generation, edits and analysis, and Pollinations for video generation, standalone image analysis and fallback image generation
 
 ## Internet Search Orchestration
 
