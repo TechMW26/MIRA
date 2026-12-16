@@ -1,0 +1,62 @@
+name: Stage MIRA Desktop 1.2.0
+on:
+  push:
+    branches: [codex/mira-v1.2.0-release]
+    paths: [.github/workflows/stage-mira-1-2.yml]
+permissions:
+  contents: write
+concurrency: mira-desktop-release-1-2
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 22
+    env:
+      GH_REPO: TechMW26/MIRA
+      SOURCE: 8b99126ca3d3e9e90665c0e184d4a2097196526e
+      STAGING: https://qrpyiypz1hwjgkgc.public.blob.vercel-storage.com/release-transfer/872e531f-826f-4fe6-9de3-18c9cf4ca3d9
+    steps:
+      - name: Prepare draft and check signing configuration
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NOTARY_CONFIGURED: ${{ (secrets.APPLE_ID != '' && secrets.APPLE_APP_SPECIFIC_PASSWORD != '' && secrets.APPLE_TEAM_ID != '') || (secrets.APPLE_API_KEY != '' && secrets.APPLE_API_KEY_ID != '' && secrets.APPLE_API_ISSUER != '') }}
+          WINDOWS_CONFIGURED: ${{ secrets.WIN_CSC_LINK != '' || secrets.WINDOWS_CERTIFICATE != '' || vars.AZURE_CERTIFICATE_PROFILE_NAME != '' || secrets.AZURE_CERTIFICATE_PROFILE_NAME != '' }}
+        run: |
+          set -eu
+          echo "Repository-level standard Apple notary configuration present: $NOTARY_CONFIGURED"
+          echo "Repository-level standard Windows signing configuration present: $WINDOWS_CONFIGURED"
+          release=$(gh api "repos/$GH_REPO/releases" --jq '.[] | select(.tag_name=="v1.2.0") | .id')
+          if [ -z "$release" ]; then
+            gh release create v1.2.0 --draft --target "$SOURCE" --title "MIRA Desktop 1.2.0" --notes "Windows desktop control with Ctrl+Alt+Space, typed or dictated commands, and verified window handoff. The universal Mac disk image carries an Apple Developer ID signature. Apple notarization and Windows Authenticode signing are pending."
+          fi
+          gh release view v1.2.0 --json isDraft,targetCommitish --jq 'select(.isDraft and .targetCommitish=="8b99126ca3d3e9e90665c0e184d4a2097196526e") | .isDraft' | grep -qx true
+      - name: Generate a single-run transfer certificate
+        run: |
+          umask 077
+          openssl req -x509 -newkey rsa:3072 -nodes -days 1 -subj /CN=MIRA-release-transfer -keyout "$RUNNER_TEMP/transfer.key" -out "$RUNNER_TEMP/transfer.crt" 2>/dev/null
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: release-transfer-public-certificate
+          path: ${{ runner.temp }}/transfer.crt
+          retention-days: 1
+      - name: Verify exact installers and attach them to the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          trap 'rm -f transfer.key' EXIT
+          files=(MIRA-1.2.0-macOS-Universal.dmg MIRA-1.2.0-Windows-x64-Setup.exe)
+          printf '%s  %s\n' 8d65e2e7f2023eb997252fb10d17cfca473caa45a2789c8a2f7656c571122d6b "${files[0]}" b0f64401a3191208417c45d350ac7c7ceb024bd2511942b115046d174c218706 "${files[1]}" > SHA256SUMS
+          for file in "${files[@]}"; do
+            url="$STAGING/$GITHUB_RUN_ID/$file.cms"
+            for i in {1..110}; do
+              if curl --proto '=https' --max-time 80 --silent --fail "$url" -o payload.cms; then break; fi
+              sleep 8
+            done
+            openssl cms -decrypt -binary -inform DER -in payload.cms -recip transfer.crt -inkey transfer.key -out "$file"
+            rm payload.cms
+          done
+          sha256sum --check SHA256SUMS
+          gh release view v1.2.0 --json isDraft --jq .isDraft | grep -qx true
+          gh release upload v1.2.0 "${files[@]}" SHA256SUMS
+          gh release view v1.2.0 --json url,tagName,isDraft,targetCommitish,assets --jq '{url, tagName, isDraft, targetCommitish, assets: [.assets[] | {name, size, digest}]}'
