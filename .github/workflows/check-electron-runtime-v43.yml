@@ -1,0 +1,23 @@
+name: Check upstream Windows runtime
+on:
+  push:
+    branches: [codex/mira-v1.2.0-release]
+    paths: [.github/workflows/check-electron-runtime-v43.yml]
+permissions: {}
+jobs:
+  upstream:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Check the unmodified upstream Electron executable against the release scanner
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 -o electron.zip https://github.com/electron/electron/releases/download/v43.4.0/electron-v43.4.0-win32-x64.zip
+          echo 'ef0709cfa719739acce73de6f9b684304baf38c6454376638a70d34a7cecffe0  electron.zip' | sha256sum -c -
+          mkdir upstream
+          unzip -p electron.zip electron.exe > upstream/electron.exe
+          sha256sum upstream/electron.exe
+          image=clamav/clamav@sha256:8681c5ff4167d092926bf9a677d55a52d495850b64284407292f75b81d79c78e
+          docker pull "$image"
+          docker run --rm --network none --security-opt=no-new-privileges --mount "type=bind,source=$PWD/upstream,target=/upstream,readonly" --entrypoint clamscan "$image" --max-filesize=1900M --max-scansize=3500M --alert-exceeds-max=yes /upstream/electron.exe
