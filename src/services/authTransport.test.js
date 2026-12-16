@@ -16,3 +16,15 @@ test('rejects malformed or oversized saved session values before they reach the 
   const options = createServerAuthRequest('session', {}, `${'a'.repeat(5000)}.token`);
   assert.deepEqual(JSON.parse(options.body), { action: 'session' });
 });
+
+test('a legacy profile-bearing signed token is eligible only for the renewal body', () => {
+  const payload = Buffer.from(JSON.stringify({ uid: 'alice', photoURL: 'x'.repeat(5000) })).toString('base64url');
+  const token = payload + '.' + 'a'.repeat(43);
+  assert.equal(isValidServerSessionToken(token), false);
+  const options = createServerAuthRequest('session', {}, token);
+  assert.equal(JSON.parse(options.body).sessionToken, token);
+  assert.equal(options.headers.Authorization, undefined);
+  assert.equal(JSON.parse(createServerAuthRequest('login', {}, token).body).sessionToken, undefined);
+  const tooLarge = 'eyJ' + 'a'.repeat(1024 * 1024) + '.' + 'z'.repeat(43);
+  assert.equal(JSON.parse(createServerAuthRequest('session', {}, tooLarge).body).sessionToken, undefined);
+});

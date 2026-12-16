@@ -58,3 +58,17 @@ test('an account switch while an image is being analyzed discards its private re
     },
   }), /account changed/i);
 });
+
+test('a remembered profile with no credential can renew sign-in without sending the attachment', async () => {
+  await assert.rejects(analyzeImage('Read this status', 'YWJj', 'image/png', {
+    expectedUid: 'a', readUser: () => ({ uid: 'a' }), getAuth: async () => null,
+    readToken: () => null, fetchImpl: () => assert.fail('Unexpected upload'),
+  }), { code: 'image/sign-in-required', status: 401 });
+});
+
+test('an image queued by a previous account is never uploaded by the next account', async () => {
+  await assert.rejects(analyzeImage('Read this status', 'YWJj', 'image/png', {
+    expectedUid: 'a', readUser: () => ({ uid: 'b' }), getAuth: async () => null,
+    readToken: () => 'b-token', fetchImpl: () => assert.fail('Unexpected upload'),
+  }), { code: 'auth/account-changed', status: 403 });
+});

@@ -1,4 +1,5 @@
 import { useState, useEffect, useLayoutEffect, useRef, useMemo, useCallback } from 'react';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { useChatContext } from '../../contexts/ChatContext';
 import useChat from '../../hooks/useChat';
 import useUserProfile from '../../hooks/useUserProfile';
@@ -144,6 +145,11 @@ function RightPanel({ id, defaultWidth, minWidth = 280, maxWidth = 900, workspac
 }
 
 export default function ChatWindow({ onMiraExpressionChange, compact = false }) {
+  const navigate = useNavigate();
+  const { pathname, search } = useLocation();
+  const renewSession = useCallback(() => {
+    navigate('/auth?reauth=1&next=' + encodeURIComponent(pathname + search));
+  }, [navigate, pathname, search]);
   const {
     currentConversationId,
     isGenerating,
@@ -638,6 +644,7 @@ export default function ChatWindow({ onMiraExpressionChange, compact = false }) 
                       precedingMessage={displayMessages[i - 1]}
                       isLast={i === displayMessages.length - 1}
                       onRetry={retryMessage}
+                      onRenewSession={renewSession}
                       onEdit={editMessage}
                       onLoadReferenceMedia={loadReferenceMedia}
                       webSearch={webSearch}

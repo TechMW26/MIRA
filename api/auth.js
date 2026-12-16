@@ -7,6 +7,7 @@ import {
 } from 'node:crypto';
 import { promisify } from 'node:util';
 import { guardRequest } from './_requestSecurity.js';
+import { MAX_LEGACY_SESSION_TOKEN_CHARS, MAX_SESSION_TOKEN_CHARS } from '../src/services/authTransport.js';
 
 const pbkdf2 = promisify(derivePassword);
 const DATABASE_URL = String(
@@ -19,6 +20,8 @@ const PASSWORD_ITERATIONS = 210_000;
 // deployment or temporary credential mismatch cannot become a visible logout.
 const SESSION_LIFETIME_MS = 10 * 365 * 24 * 60 * 60 * 1000;
 const MAX_BODY_BYTES = 16 * 1024;
+// Leave room for the JSON envelope around an older profile-bearing credential.
+const MAX_RESTORE_BODY_BYTES = MAX_LEGACY_SESSION_TOKEN_CHARS + 128;
 
 function json(payload, status = 200) {
   return Response.json(payload, {
@@ -118,7 +121,7 @@ function authSecret() {
 function signSession(user) {
   const now = Date.now();
   const payload = Buffer.from(JSON.stringify({
-    ...publicUser(user.uid, user),
+    uid: user.uid,
     issuedAt: now,
     expiresAt: now + SESSION_LIFETIME_MS,
   })).toString('base64url');
@@ -127,15 +130,16 @@ function signSession(user) {
 }
 
 function verifySession(token) {
-  const [payload, providedSignature, extra] = String(token || '').split('.');
-  if (!payload || !providedSignature || extra) return null;
+  const [payload, providedSignature, extra] = String(token || '').split('.', 3);
+  if (!payload || !providedSignature || extra !== undefined) return null;
   const expectedSignature = createHmac('sha256', authSecret()).update(payload).digest('base64url');
   const left = Buffer.from(providedSignature);
   const right = Buffer.from(expectedSignature);
   if (left.length !== right.length || !timingSafeEqual(left, right)) return null;
   try {
     const session = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
-    if (!session.uid || Number(session.expiresAt) <= Date.now()) return null;
+    if (typeof session.uid !== 'string' || !session.uid
+        || !Number.isFinite(session.expiresAt) || session.expiresAt <= Date.now()) return null;
     return session;
   } catch {
     return null;
@@ -153,7 +157,7 @@ function bearerToken(request, body = {}) {
 // the remembered browser identity or an email/profile supplied by the client.
 export async function authenticateMiraAccount(request, body = {}) {
   const token = bearerToken(request, body)
-  if (!token || token.length > 4096) return null
+  if (!token || token.length > MAX_SESSION_TOKEN_CHARS) return null
   if (authSecret()) {
     const session = verifySession(token)
     if (session) {
@@ -232,7 +236,8 @@ async function register(request, body) {
 }
 
 async function restoreSession(request, body) {
-  const session = verifySession(bearerToken(request, body));
+  const token = bearerToken(request, body);
+  const session = token.length <= MAX_LEGACY_SESSION_TOKEN_CHARS && verifySession(token);
   if (!session) return json({
     error: 'The saved server credential needs to be renewed.',
     code: 'auth/session-renewal-required',
@@ -250,13 +255,25 @@ export async function POST(request) {
   const blocked = guardRequest(request, { limit: 40, windowMs: 60_000, key: 'auth' });
   if (blocked) return blocked;
   if (!authSecret()) return json({ error: 'Authentication service is not configured.' }, 503);
-  if (Number(request.headers.get('content-length') || 0) > MAX_BODY_BYTES) {
+  if (Number(request.headers.get('content-length') || 0) > MAX_RESTORE_BODY_BYTES) {
     return json({ error: 'Request body is too large.' }, 413);
   }
 
   let body;
   try {
-    body = await request.json();
+    let bytes = 0;
+    const chunks = [];
+    for await (const chunk of request.body || []) {
+      bytes += chunk.byteLength;
+      if (bytes > MAX_RESTORE_BODY_BYTES) return json({ error: 'Request body is too large.' }, 413);
+      chunks.push(chunk);
+    }
+    body = JSON.parse(Buffer.concat(chunks, bytes).toString('utf8'));
+    if (!body || typeof body !== 'object' || Array.isArray(body)) throw new TypeError();
+    if (bytes > MAX_BODY_BYTES && !(body.action === 'session' && typeof body.sessionToken === 'string'
+        && body.sessionToken.length <= MAX_LEGACY_SESSION_TOKEN_CHARS && Object.keys(body).length === 2)) {
+      return json({ error: 'Request body is too large.' }, 413);
+    }
   } catch {
     return json({ error: 'A valid JSON body is required.' }, 400);
   }

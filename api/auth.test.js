@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createHash, randomUUID } from 'node:crypto';
-import { POST } from './auth.js';
+import { createHash, createHmac, randomUUID } from 'node:crypto';
+import { authenticateMiraAccount, POST } from './auth.js';
 
 const SECRET = 'test-auth-secret-that-is-longer-than-thirty-two-characters';
 
@@ -178,6 +178,7 @@ test('auth restores a signed server session and refreshes the public profile', a
     });
     assert.match(session.token, /^[^.]+\.[^.]+$/);
     const refreshedPayload = JSON.parse(Buffer.from(session.token.split('.')[0], 'base64url').toString('utf8'));
+    assert.deepEqual(Object.keys(refreshedPayload).sort(), ['expiresAt', 'issuedAt', 'uid']);
     assert.ok(refreshedPayload.expiresAt - refreshedPayload.issuedAt >= 9 * 365 * 24 * 60 * 60 * 1000);
     const secondSessionResponse = await POST(authRequest(
       { action: 'session' },
@@ -189,4 +190,71 @@ test('auth restores a signed server session and refreshes the public profile', a
     if (originalSecret === undefined) delete process.env.MIRA_AUTH_SECRET;
     else process.env.MIRA_AUTH_SECRET = originalSecret;
   }
+});
+
+function legacyToken(claims) {
+  const payload = Buffer.from(JSON.stringify(claims)).toString('base64url');
+  const signature = createHmac('sha256', SECRET).update(payload).digest('base64url');
+  return `${payload}.${signature}`;
+}
+
+test('a valid legacy session with a full-size avatar renews into a compact account credential', async (t) => {
+  const originalSecret = process.env.MIRA_AUTH_SECRET;
+  process.env.MIRA_AUTH_SECRET = SECRET;
+  t.after(() => {
+    if (originalSecret === undefined) delete process.env.MIRA_AUTH_SECRET;
+    else process.env.MIRA_AUTH_SECRET = originalSecret;
+  });
+  const photoURL = 'data:image/png;base64,' + Buffer.alloc(500 * 1024).toString('base64');
+  const user = { uid: 'avatarUser', email: 'avatar@example.com', displayName: 'Updated profile', photoURL };
+  const claims = { ...user, displayName: 'Previous profile', issuedAt: Date.now(), expiresAt: Date.now() + 100_000 };
+  const token = legacyToken(claims);
+  assert.ok(token.length > 16 * 1024);
+  const fetchProfile = t.mock.method(globalThis, 'fetch', async url => {
+    assert.ok(String(url).endsWith('/users/avatarUser.json'));
+    return Response.json(user);
+  });
+
+  // Protected APIs continue to require a compact credential.
+  assert.equal(await authenticateMiraAccount(authRequest({}, { token })), null);
+  const restore = token => POST(bodyTokenAuthRequest({ action: 'session' }, token));
+  for (const invalid of [
+    token + 'a',
+    legacyToken({ ...claims, expiresAt: Date.now() - 1 }),
+    legacyToken({ ...claims, expiresAt: undefined }),
+    legacyToken({ ...claims, expiresAt: 'invalid' }),
+  ]) {
+    assert.equal((await restore(invalid)).status, 401);
+  }
+  assert.equal(fetchProfile.mock.callCount(), 0);
+
+  const response = await restore(token);
+  assert.equal(response.status, 200);
+  const renewed = await response.json();
+  assert.deepEqual(renewed.user, user);
+  assert.ok(renewed.token.length < 4096);
+  const payload = JSON.parse(Buffer.from(renewed.token.split('.')[0], 'base64url').toString());
+  assert.deepEqual(Object.keys(payload).sort(), ['expiresAt', 'issuedAt', 'uid']);
+  assert.deepEqual(await authenticateMiraAccount(authRequest({}, { token: renewed.token })), user);
+  fetchProfile.mock.mockImplementation(async () => Response.json(null));
+  const deleted = await restore(token);
+  assert.equal(deleted.status, 401);
+  assert.equal((await deleted.json()).code, 'auth/account-missing');
+});
+
+test('renewal bounds actual body size and preserves the smaller limits for other auth actions', async (t) => {
+  const originalSecret = process.env.MIRA_AUTH_SECRET;
+  process.env.MIRA_AUTH_SECRET = SECRET;
+  t.after(() => {
+    if (originalSecret === undefined) delete process.env.MIRA_AUTH_SECRET;
+    else process.env.MIRA_AUTH_SECRET = originalSecret;
+  });
+  t.mock.method(globalThis, 'fetch', () => assert.fail('No account lookup expected'));
+  for (const action of ['login', 'register']) {
+    const response = await POST(authRequest({ action, password: 'x'.repeat(17 * 1024) }));
+    assert.equal(response.status, 413);
+  }
+  const oversized = bodyTokenAuthRequest({ action: 'session' }, 'x'.repeat(1024 * 1024 + 256));
+  assert.equal(oversized.headers.has('content-length'), false);
+  assert.equal((await POST(oversized)).status, 413);
 });

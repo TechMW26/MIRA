@@ -8,64 +8,22 @@ import {
 } from 'firebase/auth';
 import { ref, set } from 'firebase/database';
 import { auth, db, firebaseAuthConfigured } from '../config/firebase';
-import { isPermanentSessionError, restoreSessionWithRetry } from '../services/authSessionPolicy';
+import { isPermanentSessionError, restoreStoredSession } from '../services/authSessionPolicy';
 import {
   REMEMBERED_USER_KEY,
   SERVER_SESSION_KEY,
   SERVER_USER_KEY,
   SERVER_VALIDATED_KEY,
   clearRememberedSession,
-  discardServerToken,
   readRememberedUser,
   rememberAuthUser,
   saveServerSession,
 } from '../services/authSessionStore';
-import { createServerAuthRequest } from '../services/authTransport';
+import { serverAuth } from '../services/authTransport';
 import { clearWorkplaceMemory } from '../services/workplacePrivacy.js';
 
 const AuthContext = createContext(null);
 const SESSION_REFRESH_INTERVAL_MS = 6 * 60 * 60 * 1000;
-const SESSION_RESTORE_ATTEMPTS = 3;
-
-async function serverAuth(action, payload = {}, token = '') {
-  let response;
-  try {
-    response = await fetch('/api/auth', createServerAuthRequest(
-      action,
-      payload,
-      token,
-      AbortSignal.timeout(12_000),
-    ));
-  } catch (cause) {
-    throw Object.assign(new Error('Authentication is temporarily unavailable.'), {
-      code: 'auth/network-request-failed',
-      retryable: true,
-      cause,
-    });
-  }
-  const data = await response.json().catch(() => ({}));
-  if (!response.ok) {
-    throw Object.assign(
-      new Error(data.error || 'Authentication is temporarily unavailable.'),
-      {
-        code: data.code || `auth/http-${response.status}`,
-        status: response.status,
-        retryable: response.status === 408
-          || response.status === 429
-          || response.status === 494
-          || response.status >= 500,
-      },
-    );
-  }
-  return data;
-}
-
-async function restoreServerSession(token) {
-  return restoreSessionWithRetry(
-    () => serverAuth('session', {}, token),
-    { attempts: SESSION_RESTORE_ATTEMPTS },
-  );
-}
 
 export function useAuth() {
   const context = useContext(AuthContext);
@@ -115,20 +73,16 @@ export function AuthProvider({ children }) {
       const lastValidatedAt = Number(localStorage.getItem(SERVER_VALIDATED_KEY) || 0);
       if (!force && readRememberedUser() && Date.now() - lastValidatedAt < 60_000) return null;
       if (refreshPromise) return refreshPromise;
-      refreshPromise = restoreServerSession(token)
-        .then((result) => {
+      refreshPromise = restoreStoredSession(token)
+        .then(() => {
           refreshFailures = 0;
           nextRefreshAllowedAt = 0;
-          const restoredUser = saveServerSession(result);
+          const restoredUser = readRememberedUser();
           if (active) setUser(restoredUser);
           return restoredUser;
         })
         .catch((sessionError) => {
           if (isPermanentSessionError(sessionError)) {
-            // A rejected server credential may be stale after a deployment or
-            // secret rotation. Discard only that credential and keep the
-            // durable identity; automatic validation must never log users out.
-            discardServerToken();
             if (active) setUser(readRememberedUser());
           } else {
             refreshFailures += 1;

@@ -740,11 +740,15 @@ function EditPromptModal({ open, initialValue, onClose, onSave }) {
   );
 }
 
-function MessageBubble({ message, learningEnabled = false, precedingMessage, isLast, onRetry, onEdit, onLoadReferenceMedia, webSearch = false, isSearching = false, taskWorkflow = null, userProfile = null }) {
+function MessageBubble({ message, learningEnabled = false, precedingMessage, isLast, onRetry, onEdit, onRenewSession, onLoadReferenceMedia, webSearch = false, isSearching = false, isGenerating = false, taskWorkflow = null, userProfile = null }) {
   const isUser = message.role === 'user';
   const messageAuthor = message.author?.uid ? message.author : userProfile;
   const authorName = messageAuthor?.displayName || messageAuthor?.email || 'User';
   const canManageUserMessage = !message.author?.uid || message.author.uid === userProfile?.uid;
+  const canRetryImage = !isUser && isLast && !message.isStreaming && onRetry
+    && (message.imageAuthRequired === true || message.content === "Sorry, I couldn't complete that response. Sign in to analyze an image.")
+    && precedingMessage?.role === 'user' && precedingMessage.attachments?.some(item => item?.isImage && item.base64)
+    && (!precedingMessage.author?.uid || precedingMessage.author.uid === userProfile?.uid);
   const [copied, setCopied] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [downloadResult, setDownloadResult] = useState(null);
@@ -1032,6 +1036,12 @@ function MessageBubble({ message, learningEnabled = false, precedingMessage, isL
                 <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>
                   {formattedMarkdownContent}
                 </ReactMarkdown>
+              )}
+              {canRetryImage && (
+                <div className="mt-3 flex flex-wrap gap-4 text-sm" style={{ color: 'var(--accent)' }}>
+                  <button type="button" className="underline" onClick={onRenewSession}>Sign in again</button>
+                  <button type="button" className="underline" disabled={isGenerating} onClick={() => onRetry(precedingMessage, webSearch)}>Retry image</button>
+                </div>
               )}
               {suggestedExportFormat && (
                 <DocumentDownloadAction

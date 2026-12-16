@@ -2137,6 +2137,7 @@ export default function useChat() {
               buildVisionAnalysisPrompt(content, index, normalizedVisionImages.length),
               image,
               image.mimeType,
+              { expectedUid: user.uid, signal: researchController.signal },
             )));
             const successfulAnalyses = analyses.flatMap((analysis, index) => (
               analysis.status === 'fulfilled' && analysis.value?.result
@@ -2145,7 +2146,7 @@ export default function useChat() {
             ));
             if (!successfulAnalyses.length) {
               const failure = analyses.find((analysis) => analysis.status === 'rejected');
-              throw new Error(failure?.reason?.message || 'Image analysis failed.');
+              throw failure?.reason || new Error('Image analysis failed.');
             }
             projectImageAnalyses = successfulAnalyses.map(({ index, text }) => ({
               name: imageAttachments[index]?.name || `Image ${index + 1}`,
@@ -3851,10 +3852,13 @@ export default function useChat() {
       } catch (err) {
         console.error('Send message error:', err);
         if (!finalized && isCurrentRun() && scheduleScope.current?.uid === user.uid) {
-          const failureText = `Sorry, I couldn't complete that response. ${err?.message || 'Please try again.'}`;
+          const imageAuthRequired = err?.code === 'image/sign-in-required';
+          const failureText = imageAuthRequired
+            ? 'Sign in again, then retry the image already attached to this chat.'
+            : `Sorry, I couldn't complete that response. ${err?.message || 'Please try again.'}`;
           completedAnswer = failureText;
           if (assistantMsgId) {
-            finishReply({ content: failureText });
+            finishReply({ content: failureText, ...(imageAuthRequired && { imageAuthRequired: true }) });
           } else {
             // Persistence can fail before an assistant record exists. Always
             // surface a terminal response locally instead of leaving the user

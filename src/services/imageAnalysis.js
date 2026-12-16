@@ -1,5 +1,4 @@
-import { authenticatedAccountRequest } from './authenticatedAccountRequest.js';
-import { readRememberedUser } from './authSessionStore.js';
+import { authenticatedAccountRequest, resolveAccountUid } from './authenticatedAccountRequest.js';
 
 function fileToBase64(file) {
   return new Promise((resolve, reject) => {
@@ -57,15 +56,18 @@ export async function analyzeImage(prompt, image, mimeType = 'image/jpeg', depen
     throw new Error('Prompt must be a non-empty string');
   }
 
-  const uid = (dependencies.readUser || readRememberedUser)()?.uid;
-  const signInError = 'Sign in to analyze an image.';
-  if (!uid) throw new Error(signInError);
+  const uid = dependencies.expectedUid || await resolveAccountUid(dependencies);
+  const signInError = 'Sign in again to analyze this image.';
+  if (!uid) throw Object.assign(new Error(signInError), { code: 'image/sign-in-required', status: 401 });
   const normalizedImage = await normalizeImage(image, mimeType);
   const payload = await authenticatedAccountRequest({
     endpoint: '/api/analyze', uid, bearer: true, timeoutMs: 60_000, signal: dependencies.signal,
     fields: { prompt, images: [normalizedImage], accountId: uid },
     signInError, unavailableError: 'Image analysis is currently unavailable.',
-  }, dependencies);
+  }, dependencies).catch(error => {
+    if (error.status === 401) throw Object.assign(new Error(signInError), { code: 'image/sign-in-required', status: 401 });
+    throw error;
+  });
   const result = String(payload?.result || '').trim();
   if (!result) throw new Error('Image analysis returned no result.');
   return { result };
