@@ -150,7 +150,52 @@ func openUIA() *uiaClient {
 	return nil
 }
 func (u *uiaClient) close() { u.cache.release(); u.walker.release(); u.automation.release() }
+
+// The active top-level window and the keyboard-focus HWND can differ. Anchor
+// the focus to this window, and honor classic Win32 password edit controls
+// even if an application's accessibility provider omits its password flag.
+func safeNativeFocus(s state) bool {
+	handle, err := strconv.ParseUint(s.ID, 10, 64)
+	if err != nil || handle == 0 {
+		return false
+	}
+	thread, _, _ := user.NewProc("GetWindowThreadProcessId").Call(uintptr(handle), 0)
+	if thread == 0 {
+		return false
+	}
+	var gui struct {
+		size, flags                                   uint32
+		active, focus, capture, menu, moveSize, caret uintptr
+		caretRect                                     [4]int32
+	}
+	gui.size = uint32(unsafe.Sizeof(gui))
+	ok, _, _ := user.NewProc("GetGUIThreadInfo").Call(thread, uintptr(unsafe.Pointer(&gui)))
+	if ok == 0 || gui.focus == 0 {
+		return false
+	}
+	root, _, _ := user.NewProc("GetAncestor").Call(gui.focus, 2)
+	if root != uintptr(handle) {
+		return false
+	}
+	var class [256]uint16
+	n, _, _ := user.NewProc("GetClassNameW").Call(gui.focus, uintptr(unsafe.Pointer(&class[0])), uintptr(len(class)))
+	if n == 0 {
+		return false
+	}
+	name := strings.ToLower(syscall.UTF16ToString(class[:n]))
+	if name == "edit" || strings.HasPrefix(name, "richedit") || strings.HasPrefix(name, "windowsforms10.edit.") {
+		style, _, _ := user.NewProc("GetWindowLongW").Call(gui.focus, ^uintptr(15)) // GWL_STYLE=-16
+		if style&0x20 != 0 {
+			return false
+		} // ES_PASSWORD
+	}
+	return true
+}
+
 func (u *uiaClient) inspectableFocus(s state, expected string) bool {
+	if !safeNativeFocus(s) {
+		return false
+	}
 	var focus *uiaObject
 	if !u.automation.call(focusedElement, uintptr(unsafe.Pointer(&focus))) || focus == nil {
 		return false
@@ -198,10 +243,11 @@ func (u *uiaClient) read(s state, deadline time.Time) []controlElement {
 		node := u.next(firstChildBuildCache, parent)
 		for node != nil {
 			visited++
-			if target, descend := readUIAElement(node, s); descend {
-				if target != nil {
-					found = append(found, *target)
-				}
+			target, descend := readUIAElement(node, s)
+			if target != nil {
+				found = append(found, *target)
+			}
+			if descend {
 				children(node, depth+1)
 			}
 			if visited >= 100 || len(found) >= 48 || time.Now().After(deadline) {
@@ -255,7 +301,7 @@ func readUIAElement(node *uiaObject, s state) (*controlElement, bool) {
 		slot = currentAutomationID
 	}
 	focus, _ := node.number(cachedHasFocus)
-	return &controlElement{Role: role, Label: node.text(slot), RuntimeID: node.runtimeID(), Frame: frame{point{left, top}, right - left, bottom - top}, Focused: focus != 0}, true
+	return &controlElement{Role: role, Label: node.text(slot), RuntimeID: node.runtimeID(), Frame: frame{point{left, top}, right - left, bottom - top}, Focused: focus != 0}, role == "TreeItem" || role == "TabItem" || role == "ListItem"
 }
 
 type uiaRead struct {

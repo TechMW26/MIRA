@@ -79,6 +79,9 @@ internal static class ControlFixture
                     string command = line;
                     if (command == "exit") break;
                     first.Invoke((Action)(() => {
+                        if (command == "shortcut" && GetForegroundWindow() == first.Handle) {
+                            SendKeys.SendWait("^% ");
+                        }
                         if (command == "handoff") { second.Show(); second.Activate(); other.Focus(); }
                         if (command == "password") { first.Activate(); password.Focus(); }
                         Report();

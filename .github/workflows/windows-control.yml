@@ -9,6 +9,9 @@ on:
       - 'desktop/native/controlTransport.cjs'
       - 'desktop/buildComputerControl.cjs'
       - 'desktop/computerControl.cjs'
+      - 'desktop/windowsTarget.cjs'
+      - 'desktop/main.cjs'
+      - 'desktop/preload.cjs'
       - 'scripts/windows/**'
       - '.github/workflows/windows-control.yml'
 
@@ -37,3 +40,7 @@ jobs:
         run: node -e "require('./desktop/buildComputerControl.cjs')({electronPlatformName:'win32',arch:1}).catch(e=>{console.error(e);process.exit(1)})"
       - name: Check controls on the interactive Windows desktop
         run: node scripts/windows/check-control.cjs
+      - name: Install the locked Electron runtime
+        run: npm ci --no-audit --no-fund
+      - name: Check global shortcut through MIRA's Electron app
+        run: node scripts/windows/check-shortcut.cjs

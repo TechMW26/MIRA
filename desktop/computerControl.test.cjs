@@ -185,9 +185,11 @@ test('native capture fallback uses only the active display when Electron returns
 });
 
 test('Windows converts physical foreground center and screenshot coordinates for mixed-DPI monitors', async t => {
-  const f = await fixture(t, { platform: 'win32', screen: {
+  const f = await fixture(t, { platform: 'win32', onNative: input => {
+    if (input.type === 'ui_elements') return { success: true, pid: 10, windowId: 1, elements: [] };
+  }, screen: {
     screenToDipPoint: ({ x, y }) => ({ x: x / 2, y: y / 2 }),
-    dipToScreenPoint: ({ x, y }) => ({ x: 2 * x, y: 2 * y }),
+    dipToScreenRect: (_, { x, y, width, height }) => ({ x: 2 * x, y: 2 * y, width: 2 * width, height: 2 * height }),
     getDisplayNearestPoint: p => { assert.deepEqual(p, { x: 100, y: 75 }); return { id: 1, bounds: { x: 10, y: 10, width: 101, height: 81 } }; },
   } });
   f.setState({ physicalCenter: { x: 200, y: 150 } });
@@ -196,8 +198,8 @@ test('Windows converts physical foreground center and screenshot coordinates for
   assert.deepEqual(targets, []);
   const result = await f.control.handle({ operation: 'act', sessionId, observationId, action: { type: 'click', x: 1, y: 1 } });
   assert.equal(result.success, true);
-  assert.equal(f.inputs[0].x, 220);
-  assert.equal(f.inputs[0].y, 180);
+  assert.equal(f.inputs[0].x, 221);
+  assert.equal(f.inputs[0].y, 181);
   assert.equal(f.inputs[0].expectedWindow.pid, 10);
 });
 
@@ -249,4 +251,110 @@ test('an exact native app lookup miss continues with visual app search; an ambig
     assert.equal(result.done, false);
     assert.equal(result.retryable === true, Boolean(outcome.notInstalled));
   }
+});
+
+async function windowsFixture(t) {
+  // A secondary monitor left of primary at 150% DPI. UIA and SendInput use physical pixels.
+  const bounds = { x: -1800, y: -300, width: 1800, height: 1200 };
+  const textField = { role: 'TextField', label: 'Search', runtimeId: 'aabbcc', frame: { x: -1500, y: 0, width: 140, height: 40 } };
+  let rotation = 0, guardResult;
+  const nativeLog = [];
+  const ui = { success: true, pid: 10, windowId: '101', elements: [textField] };
+  const f = await fixture(t, { platform: 'win32', onNative: input => {
+    nativeLog.push(input);
+    if (input.type === 'ui_elements') return ui;
+    if (input.expectedFocusedTarget && guardResult) return guardResult;
+  }, screen: {
+    screenToDipPoint: ({x,y}) => ({ x: Math.round(x / 1.5), y: Math.round(y / 1.5) }),
+    dipToScreenRect: () => bounds,
+    getDisplayNearestPoint: () => ({ id: 1, bounds: { x: -1200, y: -200, width: 1200, height: 800 }, rotation }),
+  } });
+  f.setState({ windowId: '101', frame: bounds, physicalCenter: { x: -900, y: 300 } });
+  const { sessionId } = await f.begin();
+  return { ...f, ui, nativeLog, bounds, textField, rotate: () => { rotation = 90; }, loseFocus: () => { guardResult = { success: false, notExecuted: true }; },
+    observe: () => f.control.handle({ operation: 'observe', sessionId }),
+    act: (observation, action) => f.control.handle({ operation: 'act', sessionId, observationId: observation.observationId, action }) };
+}
+
+test('Windows native targets use captured monitor pixels and keep runtime IDs in the main process', async t => {
+  const f = await windowsFixture(t);
+  f.ui.elements.push({ role: 'Button', label: 'Outside', frame: { x: 110, y: 0, width: 20, height: 20 } });
+  const seen = await f.observe();
+  assert.equal(seen.success, true);
+  assert.deepEqual(seen.targets, [{ role: 'TextField', label: 'Search', x: 370 / 1799, y: 320 / 1199, targetId: 't1' }]);
+  assert.deepEqual(f.nativeLog.find(i => i.type === 'ui_elements').expectedWindow, { pid: 10, windowId: '101', frame: f.bounds });
+  const done = await f.act(seen, { type: 'batch', actions: [{ type: 'click', targetId: 't1' }, { type: 'type', text: 'hello' }] });
+  assert.equal(done.success, true);
+  assert.deepEqual(f.inputs.map(({ type,x,y,expectedFocusedTarget })=>[type,x,y,expectedFocusedTarget]), [
+    ['click', -1430, 20, undefined], ['type', undefined, undefined, f.textField.runtimeId],
+  ]);
+  assert.equal(f.nativeLog.filter(i=>i.type==='ui_elements').length, 2);
+});
+
+test('Windows requires a fresh verified target, refuses ambiguous click parameters, and stops on field focus loss', async t => {
+  const f = await windowsFixture(t);
+  const old = await f.observe();
+  const seen = await f.observe();
+  assert.equal((await f.act(old, {type:'click',targetId:'t1'})).success, false);
+  assert.equal((await f.act(seen, {type:'click',targetId:'t2'})).success, false);
+  await assert.rejects(f.act(seen, {type:'click',targetId:'t1',x:0,y:0}), /Unsupported/);
+  f.ui.elements = [{ ...f.textField, runtimeId:'replaced' }];
+  assert.equal((await f.act(seen, {type:'click',targetId:'t1'})).success, false);
+  assert.equal(f.inputs.length, 0);
+  const current = await f.observe();
+  f.loseFocus();
+  const result = await f.act(current,{type:'batch',actions:[{type:'click',targetId:'t1'},{type:'key',key:'select_all'},{type:'type',text:'hello'}]});
+  assert.equal(result.stopped,true);
+  assert.equal(result.completedActions,1);
+  assert.deepEqual(f.inputs.map(i=>i.type),['click']);
+  assert.equal(f.nativeLog.some(i=>i.type==='type'),false);
+});
+
+test('Windows withholds private and wrong-window captures; verified apps without accessible controls retain visual grounding', async t => {
+  const f = await windowsFixture(t);
+  f.ui.protected = true;
+  await assert.rejects(f.observe(), /protected/);
+  f.ui.protected = false;
+  f.ui.windowId = '102';
+  assert.equal((await f.observe()).image, undefined);
+  f.ui.windowId = '101';
+  f.ui.elements = [];
+  const seen = await f.observe();
+  assert.ok(seen.image);
+  assert.deepEqual(seen.targets,[]);
+  f.rotate();
+  assert.equal((await f.act(seen,{type:'click',x:.4,y:.4})).success,false);
+  const next = await f.observe();
+  f.setTime(2500); f.setState({keyIdleSeconds:.1});
+  assert.equal((await f.act(next,{type:'key',key:'enter'})).stopped,true);
+  assert.equal(f.inputs.length,0);
+});
+
+test('standard Windows launch names use native lookup and verify the executable for the requested app', async t => {
+  for (const [name, exe] of [['Notepad','Notepad.exe'],['Paint','mspaint.exe'],['Microsoft Edge','msedge.exe']]) {
+    const f = await fixture(t, {platform:'win32'});
+    const run = await f.control.handle({operation:'begin', goal:'Open '+name});
+    assert.equal(run.fastApp,name);
+    f.setState({app:exe});
+    assert.equal((await f.control.handle({operation:'fast',sessionId:run.sessionId})).done,true);
+  }
+});
+
+test('a shortcut task waits for the selected window and stops if another app takes focus', async t => {
+  const events = [];
+  const target = { success: true, app: 'notepad.exe', pid: 7, windowId: '101' };
+  const owner = { hide() { events.push('hide'); f.setState(target); }, isDestroyed: () => false };
+  const f = await fixture(t, {
+    platform: 'win32',
+    windowsShortcut: { claim(token, window) { assert.equal(token, 'fixture'); assert.equal(window, owner); return target; } },
+    onSessionChange: active => events.push(active),
+  });
+  const { sessionId, fastApp } = await f.control.handle({ operation: 'begin', goal: 'Open Calculator', targetTicket:'fixture' }, owner);
+  assert(sessionId); assert.equal(fastApp, undefined);
+  assert.deepEqual(events, ['hide', true]);
+  await assert.rejects(f.control.handle({ operation:'act', sessionId, action:{type:'open_app',name:'Calculator'} }), /leave the selected window/);
+  f.setState({ ...target, windowId: '102' });
+  await assert.rejects(f.control.handle({ operation:'observe', sessionId }), /lost focus/);
+  assert.deepEqual(events, ['hide', true, false]);
+  assert.deepEqual(f.inputs, []);
 });

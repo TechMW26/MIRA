@@ -417,7 +417,10 @@ export default function ChatWindow({ onMiraExpressionChange, compact = false }) 
     const voiceRequest = desktop.onOpenVoiceConversation(() => {
       if (!desktopLocked.current && !voiceBusyRef.current) openVoiceRef.current();
     });
-    return () => { voiceRequest(); lock(); detach(); };
+    const stopVoiceForPanel = desktop.onSystemControlShortcut?.(() => {
+      if (voiceConversationRef.current) closeVoiceMode();
+    });
+    return () => { stopVoiceForPanel?.(); voiceRequest(); lock(); detach(); };
   }, [compact, userProfile.uid, closeVoiceMode]);
 
   useEffect(() => {

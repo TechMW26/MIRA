@@ -70,9 +70,10 @@
   foreground process, window and frame before input. Windows uses physical monitor
   coordinates and Unicode keyboard input. Linux requires an unlocked local X11
   session, a single 1× display, and `loginctl`, `xprop`, `xdotool`, `wmctrl` and
-  `gio` in `/usr/bin`. Wayland is unsupported. Both platforms use the screenshot
-  for visual grounding. Batches that require an accessibility-identified field
-  must use individual actions with fresh observations on these systems.
+  `gio` in `/usr/bin`. Wayland is unsupported. Windows uses native UI Automation controls alongside
+  screenshots, and rechecks focused fields before typing. Linux uses individual
+  actions with fresh visual observations when an editable target is unavailable.
+  [Windows workflow and acceptance plan](WINDOWS_SYSTEM_CONTROL.md)
 - In the desktop sidebar, open **System control** to enter a task or talk to MIRA.
   Exact app launches use native lookup and verify the foreground app locally.
   Visual tasks reuse one native helper for the duration of the approved task.

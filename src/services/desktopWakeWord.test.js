@@ -93,3 +93,18 @@ test('only distinct committed speech starts the chat path, with barge-in and sta
   turns[2].done(); await third; assert.equal(interrupts, 2);
   await flow.commit({ text: 'after disconnect' }); assert.equal(turns.length, 3);
 });
+
+test('releasing dictation cannot resume wake while the desktop is locked', async () => {
+  let starts = 0;
+  const wake = createWakeController(async () => { starts++; });
+  const detach = wake.attach('fixture', () => {}, false);
+  wake.enable(true);
+  const release = wake.holdMicrophone();
+  assert.equal(wake.getSnapshot().status, 'paused');
+  wake.suspend(true);
+  release();
+  assert.equal(starts, 1);
+  wake.suspend(false);
+  assert.equal(starts, 2);
+  detach();
+});

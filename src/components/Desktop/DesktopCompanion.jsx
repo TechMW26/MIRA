@@ -35,6 +35,7 @@ function messageId() {
 
 export default function DesktopCompanion() {
   const { setShowWorkspace } = useChatContext();
+  const [controlActive, setControlActive] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const [messages, setMessages] = useState([]);
   const [input, setInput] = useState('');
@@ -50,12 +51,14 @@ export default function DesktopCompanion() {
     setShowWorkspace(false);
     document.documentElement.classList.add('desktop-companion-mode');
     document.body.classList.add('desktop-companion-mode');
+    const offActivity = window.miraDesktop?.onSystemControlActivity?.(setControlActive);
     const unsubscribe = window.miraDesktop?.onCompanionState?.((state) => {
       setExpanded(Boolean(state?.expanded));
     });
     return () => {
       document.documentElement.classList.remove('desktop-companion-mode');
       document.body.classList.remove('desktop-companion-mode');
+      offActivity?.();
       unsubscribe?.();
     };
   }, [setShowWorkspace]);
@@ -267,6 +270,14 @@ export default function DesktopCompanion() {
     setWorkingLabel('');
   };
 
+  if (controlActive) {
+    return <main className="flex h-screen items-center justify-center">
+      <button type="button" className="flex items-center gap-1 rounded-full border border-red-300 bg-slate-950 px-3 py-2 text-xs text-white"
+        aria-label="Stop computer control" onClick={() => window.miraDesktop.stopSystemControl().catch(() => {})}>
+        <Square size={12} fill="currentColor"/> Stop control
+      </button>
+    </main>;
+  }
   if (!expanded) {
     return (
       <button

@@ -1,7 +1,7 @@
 'use strict';
 
 // Shared by the native boundary and the fallback planner. No OS dependencies.
-const BROWSER_APP = /^(?:google chrome|chrome|chromium|safari|microsoft edge|edge|firefox|brave browser|brave|opera|vivaldi|arc)(?:\.exe)?$/i;
+const BROWSER_APP = /^(?:google chrome|chrome|chromium|safari|microsoft edge|msedge|edge|firefox|brave browser|brave|opera|vivaldi|arc)(?:\.exe)?$/i;
 const KEY_ACTIONS = ['space', 'enter', 'tab', 'escape', 'backspace', 'up', 'down', 'left', 'right', 'select_all', 'copy', 'paste', 'find', 'open_location', 'app_switch', 'app_search', 'browser_address', 'new_tab', 'close_tab', 'refresh', 'save', 'undo', 'redo'];
 const APP_LAUNCH_POLICY = `Installed applications come first, including installed web apps such as YouTube Music. Unless the user explicitly asks for a URL, website or browser version, first use open_app with the requested app name; do not substitute Safari or a web URL. Native lookup focuses running apps and searches installed applications. If it reports no match, use key app_search (Spotlight on macOS, Start search on Windows, launcher search on supported Linux desktops), type only the app name, and inspect the results before selecting a matching application. Never blindly press Enter on an unverified search result or choose a web suggestion as an installed app. If no suitable installed app is found, use the browser fallback. A launch failure, ambiguity, or permission error is not evidence that the app is absent. After launch verify the app, then continue the rest of the user's task; opening a music app does not mean playback started.`;
 
@@ -19,6 +19,10 @@ function validateComputerAction(value) {
   if (type === 'create_file' && typeof value.name === 'string' && typeof value.content === 'string' && value.content.length <= 20000) return { type, name: value.name, content: value.content };
   if (type === 'reveal_file' && typeof value.name === 'string' && value.name.length <= 110) return { type, name: value.name };
   if (type === 'drag' && ['x', 'y', 'toX', 'toY'].every(key => Number.isFinite(value[key]) && value[key] >= 0 && value[key] <= 1)) return { type, x: value.x, y: value.y, toX: value.toX, toY: value.toY };
+  if (type === 'click' && 'targetId' in value) {
+    return typeof value.targetId === 'string' && /^t(?:[1-9]|[1-5]\d|60)$/.test(value.targetId) && value.x === undefined && value.y === undefined
+      ? { type, targetId: value.targetId } : null;
+  }
   if (type === 'click' && Number.isFinite(value.x) && Number.isFinite(value.y) && value.x >= 0 && value.x <= 1 && value.y >= 0 && value.y <= 1) return { type, x: value.x, y: value.y };
   if (type === 'type' && typeof value.text === 'string' && value.text.length <= 2000) return { type, text: value.text };
   if (type === 'key' && KEY_ACTIONS.includes(value.key)) return { type, key: value.key };
@@ -31,17 +35,19 @@ const DESKTOP_PLANNING_POLICY = `${APP_LAUNCH_POLICY}\nChoose the shortest relia
 
 // Only fully named, common applications use the native activation shortcut.
 // A compound request still needs a fresh visual plan after activation.
-function nativeAppRoute(goal) {
+function nativeAppRoute(goal, platform) {
   const text = goal.trim();
   if (/\b(?:website|web version|browser version|in (?:the )?(?:browser|safari|chrome|edge|firefox)|except|unless|instead|never|do not|don't)\b/i.test(text)) return null;
   const media = text.match(/^(?:(?:please|mira)[,\s]+)*(?:play|resume|pause)\b.+?\b(?:on|in|using)\s+(?:the\s+)?(youtube\s*music|spotify)(?:\s+(?:app|application))?[.!?]*$/iu);
   if (media) return { name: /^youtube/i.test(media[1]) ? 'YouTube Music' : 'Spotify', appOnly: false };
-  const match = text.match(/^(?:(?:please|mira|hey mira)[,\s]+)*(?:open|launch|focus|restore|bring up|switch to)\s+(?:the\s+)?(mira|talio|youtube\s*music|whats\s*app|telegram|signal|slack|outlook|gmail|discord|spotify|notes|calculator|finder|textedit|google chrome|chrome|safari)(?:\s+(?:app|application))?(?=$|[\s.!?,])/iu);
+  const match = text.match(/^(?:(?:please|mira|hey mira)[,\s]+)*(?:open|launch|focus|restore|bring up|switch to)\s+(?:the\s+)?(mira|talio|youtube\s*music|whats\s*app|telegram|signal|slack|outlook|gmail|discord|spotify|notes|calculator|finder|textedit|google chrome|chrome|safari|notepad|paint|microsoft edge|edge)(?:\s+(?:app|application))?(?=$|[\s.!?,])/iu);
   if (!match) return null;
   const rest = text.slice(match[0].length).trim();
   const appOnly = /^[.!?]*$/.test(rest);
   if (!appOnly && !/^(?:[,;]\s*)?(?:and|then|to)\b/i.test(rest)) return null;
-  const name = /^whats/i.test(match[1]) ? 'WhatsApp' : /^youtube/i.test(match[1]) ? 'YouTube Music' : /chrome$/i.test(match[1]) ? 'Google Chrome' : match[1];
+  const windowsApp = { notepad: 'Notepad', paint: 'Paint', edge: 'Microsoft Edge', 'microsoft edge': 'Microsoft Edge' }[match[1].toLowerCase()];
+  if (windowsApp && platform !== 'win32') return null;
+  const name = windowsApp || (/^whats/i.test(match[1]) ? 'WhatsApp' : /^youtube/i.test(match[1]) ? 'YouTube Music' : /chrome$/i.test(match[1]) ? 'Google Chrome' : match[1]);
   return { name, appOnly };
 }
 

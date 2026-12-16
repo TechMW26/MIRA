@@ -33,7 +33,7 @@ const capabilities = Object.freeze([
 ]);
 
 contextBridge.exposeInMainWorld('miraDesktop', Object.freeze({
-  bridgeVersion: 15,
+  bridgeVersion: 16,
   platform: process.platform,
   capabilities,
   chooseWorkspace: () => ipcRenderer.invoke('mira:choose-workspace'),
@@ -55,6 +55,30 @@ contextBridge.exposeInMainWorld('miraDesktop', Object.freeze({
     ipcRenderer.on('mira:open-voice', handler);
     return () => ipcRenderer.removeListener('mira:open-voice', handler);
   },
+  ...(process.platform === 'win32' && capabilities.includes('computer.control') ? {
+    stopSystemControl: () => ipcRenderer.invoke('mira:stop-control'),
+    onSystemControlStopped: listener => {
+      const handler = () => listener();
+      ipcRenderer.on('mira:control-stopped', handler);
+      return () => ipcRenderer.removeListener('mira:control-stopped', handler);
+    },
+    onSystemControlActivity: listener => {
+      let current = true, received = false;
+      const handler = (_event, active) => { received = true; listener(active === true); };
+      ipcRenderer.on('mira:control-active', handler);
+      ipcRenderer.invoke('mira:control-active').then(active => {
+        if (current && !received) listener(active === true);
+      }).catch(() => {});
+      return () => { current = false; ipcRenderer.removeListener('mira:control-active', handler); };
+    },
+    setSystemControlShortcut: enabled => ipcRenderer.invoke('mira:control-shortcut', Boolean(enabled)),
+    onSystemControlShortcut: listener => {
+      if (typeof listener !== 'function') return () => {};
+      const handler = (_event, target) => listener(target);
+      ipcRenderer.on('mira:open-system-control', handler);
+      return () => ipcRenderer.removeListener('mira:open-system-control', handler);
+    },
+  } : {}),
   onDesktopLockChange: (listener) => {
     if (typeof listener !== 'function') return () => {};
     let active = true, receivedEvent = false;

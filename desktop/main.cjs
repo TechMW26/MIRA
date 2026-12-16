@@ -25,6 +25,8 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const { promisify } = require('node:util');
 const { sendToWindow } = require('./windowMessaging.cjs');
+const { createWindowsShortcut } = require('./windowsTarget.cjs');
+const { nativeEnvironment } = require('./native/controlTransport.cjs');
 const { createComputerControl } = require('./computerControl.cjs');
 const { getPortableHelper } = require('./native/portableControl.cjs');
 const fsSync = require('node:fs');
@@ -45,7 +47,7 @@ const TRUSTED_PRODUCTION_ORIGINS = new Set([
   'https://www.itsmira.cloud',
   'https://itsmira.cloud',
 ]);
-const PERMISSION_BRIDGE_VERSION = 15;
+const PERMISSION_BRIDGE_VERSION = 16;
 const COMPANION_COLLAPSED_SIZE = Object.freeze({ width: 124, height: 124 });
 const COMPANION_EXPANDED_SIZE = Object.freeze({ width: 390, height: 540 });
 const WORKSPACE_MEMORY_DIRECTORY = '.mira';
@@ -88,6 +90,7 @@ const DESKTOP_CAPABILITIES = Object.freeze([
 
 let workspaceRoot = '';
 let computerControl = null;
+let windowsControlActive = false;
 let desktopLocked = false;
 let desktopSuspended = false;
 let desktopEnvironmentPromise = null;
@@ -101,6 +104,38 @@ let mainWindow = null;
 let companionWindow = null;
 let companionExpanded = false;
 let deepSeekStorageError = '';
+
+const windowsShortcut = process.platform === 'win32' && hasComputerControl ? createWindowsShortcut({
+  globalShortcut,
+  available: win => win === mainWindow && !win.isDestroyed() && !desktopLocked && !desktopSuspended && isTrustedAppOrigin(win.webContents.getURL()),
+  async readForeground() {
+    const { stdout } = await execFileAsync(getPortableHelper(app), ['{"type":"status"}'], {
+      timeout: 1500, maxBuffer: 8192, windowsHide: true, env: nativeEnvironment(),
+    });
+    return JSON.parse(stdout);
+  },
+  onInterrupt() {
+    if (!computerControl?.busy()) return false;
+    computerControl.cancel();
+    announceControlStop();
+    return true;
+  },
+  openPanel(target) {
+    openMainWindow();
+    sendToWindow(mainWindow, 'mira:open-system-control', target);
+  },
+}) : null;
+
+function announceControlStop() {
+  if (process.platform !== 'win32') return;
+  for (const win of [mainWindow, companionWindow]) sendToWindow(win, 'mira:control-stopped');
+}
+
+function setControlActive(active) {
+  if (process.platform !== 'win32') return;
+  windowsControlActive = active;
+  sendToWindow(companionWindow, 'mira:control-active', active);
+}
 
 function workspaceStatePath() {
   return path.join(app.getPath('userData'), 'workspace-state.json');
@@ -1337,7 +1372,7 @@ async function invokeDesktopTool(window, call = {}) {
     if ((desktopLocked || desktopSuspended) && !['cancel', 'revoke'].includes(args.operation)) {
       throw new Error('Unlock your desktop to start a computer task.');
     }
-    computerControl ||= createComputerControl({ app, desktopCapturer, screen, dialog, systemPreferences, globalShortcut });
+    computerControl ||= createComputerControl({ app, desktopCapturer, screen, dialog, systemPreferences, globalShortcut, windowsShortcut, onSessionChange: setControlActive, onEmergencyStop: announceControlStop });
     return JSON.stringify(await computerControl.handle(args, window));
   }
 
@@ -1881,7 +1916,10 @@ async function captureCompanionScreen() {
 }
 
 function watchControlWindow(window) {
-  const stop = () => computerControl?.cancel();
+  const stop = () => {
+    windowsShortcut?.detach(window);
+    computerControl?.cancel();
+  };
   window.webContents.on('did-start-navigation', (_event, _url, sameDocument, mainFrame) => {
     if (mainFrame && !sameDocument) stop();
   });
@@ -1996,7 +2034,7 @@ app.whenReady().then(async () => {
   desktopLocked = powerMonitor.getSystemIdleState(1) === 'locked';
   function notifyDesktopState() {
     const blocked = desktopLocked || desktopSuspended;
-    if (blocked) computerControl?.cancel();
+    if (blocked) { windowsShortcut?.invalidate(); computerControl?.cancel(); }
     for (const win of [mainWindow, companionWindow]) sendToWindow(win, 'mira:desktop-lock', blocked);
   }
   powerMonitor.on('lock-screen', () => { desktopLocked = true; notifyDesktopState(); });
@@ -2043,6 +2081,23 @@ app.whenReady().then(async () => {
   ipcMain.handle('mira:open-main-window', (event) => {
     requireTrustedIpc(event);
     return openMainWindow();
+  });
+  ipcMain.handle('mira:control-active', event => {
+    requireTrustedIpc(event);
+    return windowsControlActive;
+  });
+  ipcMain.handle('mira:stop-control', event => {
+    requireTrustedIpc(event);
+    if (event.sender !== companionWindow?.webContents || !windowsControlActive) return;
+    computerControl?.cancel();
+    announceControlStop();
+  });
+  ipcMain.handle('mira:control-shortcut', (event, enable) => {
+    requireTrustedIpc(event);
+    if (!windowsShortcut || event.sender !== mainWindow?.webContents) return false;
+    if (enable === true) return windowsShortcut.attach(mainWindow);
+    windowsShortcut.detach(mainWindow);
+    return false;
   });
   ipcMain.handle('mira:desktop-lock-status', event => {
     requireTrustedIpc(event);

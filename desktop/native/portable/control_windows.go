@@ -77,6 +77,10 @@ func (windowsDesktop) foreground() (state, error) {
 	}
 	f := frame{point{int(rect.left), int(rect.top)}, int(rect.right - rect.left), int(rect.bottom - rect.top)}
 	s := state{window: window{pid, strconv.FormatUint(uint64(handle), 10), f}, App: app}
+	switch strings.ToLower(app) {
+	case "credentialuibroker.exe", "consent.exe", "logonui.exe", "winlogon.exe":
+		s.Protected = true
+	}
 	var last struct{ size, ticks uint32 }
 	last.size = uint32(unsafe.Sizeof(last))
 	ok, _, _ = user.NewProc("GetLastInputInfo").Call(uintptr(unsafe.Pointer(&last)))

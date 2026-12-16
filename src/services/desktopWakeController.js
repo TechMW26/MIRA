@@ -7,6 +7,8 @@ export function createWakeController(listen = startWakeRecognition) {
   let session = null;
   let recognition = null;
   let suspended = false;
+  const holds = new Set();
+  const paused = () => suspended || holds.size > 0;
   let snapshot = { owner: '', enabled: false, status: 'off', error: '' };
   function publish(values) {
     snapshot = { ...snapshot, ...values };
@@ -17,7 +19,7 @@ export function createWakeController(listen = startWakeRecognition) {
     recognition = null;
   }
   async function start() {
-    if (!session || !snapshot.enabled || suspended || recognition) return;
+    if (!session || !snapshot.enabled || paused() || recognition) return;
     const current = new AbortController();
     recognition = current;
     publish({ status: 'loading', error: '' });
@@ -28,7 +30,7 @@ export function createWakeController(listen = startWakeRecognition) {
     };
     try {
       await listen({ signal: current.signal, onError: fail, onWake() {
-        if (recognition !== current || suspended) return;
+        if (recognition !== current || paused()) return;
         suspend(true);
         session?.onWake();
       } });
@@ -37,7 +39,7 @@ export function createWakeController(listen = startWakeRecognition) {
   }
   function suspend(value) {
     suspended = Boolean(value);
-    if (suspended) {
+    if (paused()) {
       stop();
       if (snapshot.enabled) publish({ status: 'paused', error: '' });
     } else if (snapshot.enabled && snapshot.status !== 'error') void start();
@@ -46,7 +48,7 @@ export function createWakeController(listen = startWakeRecognition) {
     if (!session) return;
     try { localStorage.setItem(session.key, String(value)); } catch { /* Session-only consent. */ }
     stop();
-    publish({ enabled: Boolean(value), status: value && suspended ? 'paused' : 'off', error: '' });
+    publish({ enabled: Boolean(value), status: value && paused() ? 'paused' : 'off', error: '' });
     if (value) void start();
   }
   function attach(owner, onWake, initiallySuspended) {
@@ -56,7 +58,7 @@ export function createWakeController(listen = startWakeRecognition) {
     session = binding;
     let enabled = false;
     try { enabled = localStorage.getItem(binding.key) === 'true'; } catch { /* Off by default. */ }
-    publish({ owner, enabled, status: enabled && suspended ? 'paused' : 'off', error: '' });
+    publish({ owner, enabled, status: enabled && paused() ? 'paused' : 'off', error: '' });
     if (enabled) void start();
     return () => {
       if (session !== binding) return;
@@ -64,7 +66,13 @@ export function createWakeController(listen = startWakeRecognition) {
       publish({ owner: '', enabled: false, status: 'off', error: '' });
     };
   }
-  return { attach, suspend, enable, start, getSnapshot: () => snapshot, subscribe(listener) {
+  function holdMicrophone() {
+    const hold = Symbol();
+    holds.add(hold);
+    suspend(suspended);
+    return () => { if (holds.delete(hold)) suspend(suspended); };
+  }
+  return { attach, suspend, enable, start, holdMicrophone, getSnapshot: () => snapshot, subscribe(listener) {
     listeners.add(listener);
     return () => listeners.delete(listener);
   } };

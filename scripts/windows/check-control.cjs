@@ -38,8 +38,21 @@ function center(rect) {
   return { x: Math.floor(rect.x + rect.width / 2), y: Math.floor(rect.y + rect.height / 2) };
 }
 
+function summarizeTimings(values) {
+  const sorted = [...values].sort((a, b) => a - b);
+  const percentile = p => Number(sorted[Math.ceil(p * sorted.length) - 1].toFixed(1));
+  return { samples: sorted.length, medianMs: percentile(0.5), p95Ms: percentile(0.95) };
+}
+
 function fixtureContains(rect, { x, y }) {
   return x >= rect.x && y >= rect.y && x < rect.x + rect.width && y < rect.y + rect.height;
+}
+
+function compileFixture(directory) {
+  const compiler = path.join(process.env.SystemRoot, 'Microsoft.NET/Framework64/v4.0.30319/csc.exe');
+  const exe = path.join(directory, 'MiraFixture.exe');
+  execFileSync(compiler, ['/nologo', '/target:exe', '/platform:x64', '/out:' + exe, '/r:System.Windows.Forms.dll', '/r:System.Drawing.dll', '/r:System.Web.Extensions.dll', path.join(__dirname, 'ControlFixture.cs')], { stdio: 'inherit' });
+  return exe;
 }
 
 async function main() {
@@ -48,9 +61,7 @@ async function main() {
   const directory = mkdtempSync(path.join(tmpdir(), 'mira-control-qa-'));
   let fixture, worker;
   try {
-    const compiler = path.join(process.env.SystemRoot, 'Microsoft.NET/Framework64/v4.0.30319/csc.exe');
-    const exe = path.join(directory, 'MiraFixture.exe');
-    execFileSync(compiler, ['/nologo', '/target:exe', '/platform:x64', '/out:' + exe, '/r:System.Windows.Forms.dll', '/r:System.Drawing.dll', '/r:System.Web.Extensions.dll', path.join(__dirname, 'ControlFixture.cs')], { stdio: 'inherit' });
+    const exe = compileFixture(directory);
     fixture = fixtureClient(exe);
     let ui = await fixture.read();
     if (ui.unavailable) throw new Error(ui.unavailable);
@@ -89,6 +100,23 @@ async function main() {
     assert.ok(!JSON.stringify(tree.elements).includes('Test-only-private-value'));
     assert.ok(!JSON.stringify(tree.elements).includes('FixtureExcluded'));
     assert.ok(!JSON.stringify(tree.elements).includes('Fixture excluded password'));
+    const statusTimes = [], treeTimes = [];
+    const observedWindow = await onFixture(first);
+    for (let i = 0; i < 20; i++) {
+      const start = performance.now();
+      const status = await request({ type: 'status' });
+      const boundary = performance.now();
+      assert.ok(status.success && status.pid === fixture.child.pid && status.windowId === first);
+      const treeStart = performance.now();
+      const seen = await request({ type: 'ui_elements', expectedWindow: observedWindow });
+      const end = performance.now();
+      assert.ok(seen.success && seen.pid === fixture.child.pid && seen.windowId === first &&
+        seen.elements.some(e => e.role === 'Button' && e.label === 'Apply fixture change'));
+      statusTimes.push(boundary - start);
+      treeTimes.push(end - treeStart);
+    }
+    console.log('Warm Windows worker round trips in the foreground fixture, excluding model and capture ' +
+      JSON.stringify({ foreground: summarizeTimings(statusTimes), accessibility: summarizeTimings(treeTimes) }));
     async function clickControl(role, fieldBounds, label) {
       const current = await observe();
       const target = current.elements.find(e => e.role === role && (!label || e.label === label) && fixtureContains(fieldBounds, center(e.frame)));
@@ -96,17 +124,22 @@ async function main() {
       const expectedWindow = await onFixture(first);
       const receipt = await request({ type: 'click', expectedWindow, ...center(target.frame) });
       assert.equal(receipt.success, true, 'Guarded click failed.');
+      return target;
     }
-    await clickControl('TextField', ui.noteBounds);
+    const field = await clickControl('TextField', ui.noteBounds);
+    assert.ok(typeof field.runtimeId === 'string' && field.runtimeId.length > 0);
     ui = await until(view => view.noteFocused, 'The fixture did not receive the click.');
     const marker = 'MIRA ' + randomUUID() + ' café';
     let expectedWindow = await onFixture(first);
-    assert.equal((await request({ type: 'type', expectedWindow, text: marker })).success, true);
+    assert.equal((await request({ type: 'type', expectedWindow, expectedFocusedTarget: field.runtimeId, text: marker })).success, true);
     ui = await until(view => view.note === marker, 'The fixture did not receive the exact text.');
     await clickControl('Button', ui.applyBounds, 'Apply fixture change');
     ui = await until(view => view.clicks === 1, 'The fixture did not receive the button click.');
     assert.equal(ui.note, marker);
     assert.equal(ui.clicks, 1);
+    // Focus is now on the button in the same HWND. A previously observed editor is stale.
+    const changedField = await request({ type: 'type', expectedWindow: await onFixture(first), expectedFocusedTarget: field.runtimeId, text: 'must not be sent' });
+    assert.ok(!changedField.success && changedField.notExecuted);
 
     ui = await fixture.request('password');
     assert.ok(ui.passwordFocused);
@@ -131,4 +164,5 @@ async function main() {
     rmSync(directory, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
   }
 }
-main().catch(error => { console.error(error.message); process.exitCode = 1; });
+module.exports = { compileFixture, fixtureClient };
+if (require.main === module) main().catch(error => { console.error(error.message); process.exitCode = 1; });

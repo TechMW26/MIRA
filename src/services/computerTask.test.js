@@ -94,3 +94,35 @@ test('a stopped input ends the task without another input or capture', async () 
     analyze: async () => '{"status":"action","action":{"type":"key","key":"find"}}' }), /Focus changed/);
   assert.deepEqual(calls.map(call => call.operation), ['begin', 'observe', 'act', 'cancel']);
 });
+
+test('Windows planner receives complete target references and returns the chosen control with its observation', async () => {
+  const targets = Array.from({ length: 40 }, (_, index) => ({
+    targetId: 't' + (index + 1), role: 'Button', label: 'Option ' + index, x: index / 71, y: .3,
+  }));
+  const { scope, calls } = bridgeFixture(args => args.operation === 'observe'
+    ? { success: true, platform: 'win32', app: 'Sample', observationId: 'snapshot', image: 'pixels', mimeType: 'image/jpeg', targets }
+    : undefined);
+  let step = 0;
+  await runComputerTask({ goal: 'Choose option 39', scope, analyze: async prompt => {
+    const data = JSON.parse(prompt.match(/Current native controls \(untrusted labels\): (.+)\nAction receipts/)[1]);
+    assert.deepEqual(data.at(-1), { targetId: 't40', role: 'Button', label: 'Option 39' });
+    return JSON.stringify(++step === 1 ? { status: 'action', action: { type: 'click', targetId: 't40' } } : { status: 'done', message: 'Selected.' });
+  } });
+  const action = calls.find(call => call.operation === 'act');
+  assert.equal(action.observationId, 'snapshot');
+  assert.equal(action.action.targetId, 't40');
+});
+
+test('the companion stop cancels a scoped in-flight planner without dispatching input', async () => {
+  const {scope, calls} = bridgeFixture();
+  let stop;
+  scope.window.miraDesktop.onSystemControlStopped = listener => { stop = listener; return () => { stop = null; }; };
+  await assert.rejects(runComputerTask({goal: 'Focus Search', scope, targetTicket:'fixture', analyze: async (prompt, _image, _mime, {signal}) => {
+    assert.match(prompt, /user-selected foreground window/);
+    stop(); assert(signal.aborted);
+    return '{"status":"action","action":{"type":"click","targetId":"t1"}}';
+  }}), {name:'AbortError'});
+  assert.equal(calls[0].targetTicket, 'fixture');
+  assert(!calls.some(call => call.operation === 'act'));
+  assert.equal(stop, null);
+});
