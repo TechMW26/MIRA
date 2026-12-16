@@ -12,6 +12,7 @@ const {
   session,
   shell,
   systemPreferences,
+  webContents,
 } = require('electron');
 
 // Electron uses hardware acceleration by default. Keep rasterization and
@@ -25,6 +26,7 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const { promisify } = require('node:util');
 const { sendToWindow } = require('./windowMessaging.cjs');
+const { createFeaturePermissions } = require('./featurePermissions.cjs');
 const { createWindowsShortcut } = require('./windowsTarget.cjs');
 const { nativeEnvironment } = require('./native/controlTransport.cjs');
 const { createComputerControl } = require('./computerControl.cjs');
@@ -47,7 +49,7 @@ const TRUSTED_PRODUCTION_ORIGINS = new Set([
   'https://www.itsmira.cloud',
   'https://itsmira.cloud',
 ]);
-const PERMISSION_BRIDGE_VERSION = 16;
+const PERMISSION_BRIDGE_VERSION = 17;
 const COMPANION_COLLAPSED_SIZE = Object.freeze({ width: 124, height: 124 });
 const COMPANION_EXPANDED_SIZE = Object.freeze({ width: 390, height: 540 });
 const WORKSPACE_MEMORY_DIRECTORY = '.mira';
@@ -184,7 +186,7 @@ async function readStoredDeepSeekKey() {
 }
 
 function providerReconnectError() {
-  const error = new Error('Reconnect the DeepSeek coding provider under System access.');
+  const error = new Error('Reconnect the DeepSeek coding provider in Workspace settings.');
   error.code = 'provider_reconnect_required';
   return error;
 }
@@ -250,7 +252,7 @@ async function runDesktopCodeAssist(body = {}) {
   const key = await getDeepSeekKey();
   if (!key) {
     if (deepSeekStorageError === 'stored_credential_unreadable') throw providerReconnectError();
-    throw new Error('Configure the DeepSeek coding provider under System access.');
+    throw new Error('Configure the DeepSeek coding provider in Workspace settings.');
   }
   const task = String(body.task || 'completion');
   if (task === 'completion') {
@@ -1372,7 +1374,7 @@ async function invokeDesktopTool(window, call = {}) {
     if ((desktopLocked || desktopSuspended) && !['cancel', 'revoke'].includes(args.operation)) {
       throw new Error('Unlock your desktop to start a computer task.');
     }
-    computerControl ||= createComputerControl({ app, desktopCapturer, screen, dialog, systemPreferences, globalShortcut, windowsShortcut, onSessionChange: setControlActive, onEmergencyStop: announceControlStop });
+    computerControl ||= createComputerControl({ app, desktopCapturer, screen, dialog, systemPreferences, requestSystemPermission, globalShortcut, windowsShortcut, onSessionChange: setControlActive, onEmergencyStop: announceControlStop });
     return JSON.stringify(await computerControl.handle(args, window));
   }
 
@@ -1740,25 +1742,59 @@ function requireTrustedIpc(event) {
   }
 }
 
+const featurePermissions = createFeaturePermissions({
+  trusted: isTrustedAppOrigin,
+  async ask(contents, access) {
+    const owner = BrowserWindow.fromWebContents(contents);
+    if (!owner || owner.isDestroyed()) return false;
+    if (process.platform === 'darwin' && ['camera', 'microphone'].includes(access)) {
+      if (mediaAccessStatus(access) !== 'denied') return systemPreferences.askForMediaAccess(access);
+      const choice = await dialog.showMessageBox(owner, {
+        type: 'question', title: 'MIRA', message: 'macOS has blocked MIRA’s ' + access + ' access.',
+        detail: 'You can allow access in System Settings, then try again.',
+        buttons: ['Not now', 'Open System Settings'], defaultId: 0, cancelId: 0, noLink: true,
+      });
+      if (choice.response === 1) {
+        const pane = access === 'camera' ? 'Privacy_Camera' : 'Privacy_Microphone';
+        await shell.openExternal('x-apple.systempreferences:com.apple.preference.security?' + pane);
+      }
+      return false;
+    }
+    const response = await dialog.showMessageBox(owner, {
+      type: 'question', title: 'MIRA',
+      message: 'Allow MIRA to use your ' + access + '?',
+      detail: {
+        microphone: 'Voice and dictation use your microphone.',
+        camera: 'Use your camera to capture an attachment.',
+        screen: 'Share your screen for this desktop feature.',
+        location: 'Use your location for the current request.',
+      }[access],
+      buttons: ['Not now', 'Allow'], defaultId: 0, cancelId: 0, noLink: true,
+    });
+    return response.response === 1;
+  },
+});
+
 function configureDesktopSession(window) {
   const session = window.webContents.session;
-  session.setPermissionCheckHandler((webContents, permission, requestingOrigin, details = {}) => {
-    if (!['media', 'display-capture', 'geolocation'].includes(permission)) return false;
-    const origin = requestingOrigin || details.requestingUrl || webContents?.getURL?.() || '';
-    return isTrustedAppOrigin(origin);
-  });
-  session.setPermissionRequestHandler((webContents, permission, callback, details = {}) => {
-    const origin = details.requestingUrl || webContents?.getURL?.() || '';
-    callback(['media', 'display-capture', 'geolocation'].includes(permission) && isTrustedAppOrigin(origin));
+  featurePermissions.attach(window.webContents);
+  session.setPermissionCheckHandler(featurePermissions.check);
+  session.setPermissionRequestHandler((contents, permission, callback, details) => {
+    featurePermissions.request(contents, permission, details).then(callback, () => callback(false));
   });
   session.setDisplayMediaRequestHandler(async (request, callback) => {
-    if (!isTrustedAppOrigin(request.securityOrigin || request.frame?.url || '')) {
-      callback({});
-      return;
-    }
     try {
+      const frame = request.frame;
+      const contents = frame && webContents.fromFrame(frame);
+      const origin = request.securityOrigin || frame?.url;
+      const details = { requestingUrl: origin, isMainFrame: Boolean(contents && frame === contents.mainFrame) };
+      if (!await featurePermissions.request(contents, 'display-capture', details)) {
+        callback({});
+        return;
+      }
       const sources = await desktopCapturer.getSources({ types: ['screen', 'window'] });
-      callback(sources[0] ? { video: sources[0] } : {});
+      const allowed = featurePermissions.check(contents, 'display-capture', origin, details);
+      callback(allowed && sources[0] ? { video: sources[0] } : {});
     } catch {
       callback({});
     }
@@ -1874,6 +1910,10 @@ function companionScreenSource(sources, display) {
 }
 
 async function captureCompanionScreen() {
+  if (process.platform === 'darwin' && mediaAccessStatus('screen') !== 'granted') {
+    const status = await requestSystemPermission('screen-capture');
+    if (status.screenCapture !== 'granted') throw new Error('Allow Screen Recording for MIRA in System Settings, then try the capture again.');
+  }
   const window = createCompanionWindow();
   const bounds = window.getBounds();
   const display = screen.getDisplayMatching(bounds);
@@ -2130,7 +2170,7 @@ app.whenReady().then(async () => {
       const key = await getDeepSeekKey();
       if (!key) {
         if (deepSeekStorageError === 'stored_credential_unreadable') throw providerReconnectError();
-        throw new Error('Configure the DeepSeek coding provider under System access.');
+        throw new Error('Configure the DeepSeek coding provider in Workspace settings.');
       }
       const result = await requestDeepSeekChat({
         apiKey: key,

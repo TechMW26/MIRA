@@ -64,7 +64,7 @@ function uncertainInputKey(seen, input) {
   return createHash('sha256').update(JSON.stringify([seen.state.pid, seen.state.windowId, seen.screenHash, input])).digest('base64url');
 }
 
-function createComputerControl({ app, desktopCapturer, screen, dialog, systemPreferences, globalShortcut, windowsShortcut, restoreTarget = restoreWindowsTarget, onSessionChange, onEmergencyStop, runControl, platform = process.platform, now = Date.now }) {
+function createComputerControl({ app, desktopCapturer, screen, dialog, systemPreferences, requestSystemPermission, globalShortcut, windowsShortcut, restoreTarget = restoreWindowsTarget, onSessionChange, onEmergencyStop, runControl, platform = process.platform, now = Date.now }) {
   let session = null;
   let running = false;
   let timer;
@@ -91,7 +91,16 @@ function createComputerControl({ app, desktopCapturer, screen, dialog, systemPre
     shortcutRegistered = false;
     return { success: true };
   };
-  const hasPermissions = () => platform !== 'darwin' || (systemPreferences.isTrustedAccessibilityClient(false) && systemPreferences.getMediaAccessStatus('screen') === 'granted');
+  const hasPermissions = (needsScreen) => platform !== 'darwin' || (systemPreferences.isTrustedAccessibilityClient(false) &&
+    (!needsScreen || systemPreferences.getMediaAccessStatus('screen') === 'granted'));
+  const ensureScreenAccess = async (checkActive) => {
+    if (platform !== 'darwin' || systemPreferences.getMediaAccessStatus('screen') === 'granted') return;
+    await requestSystemPermission?.('screen-capture');
+    checkActive();
+    if (systemPreferences.getMediaAccessStatus('screen') !== 'granted') {
+      throw new Error('Allow Screen Recording for MIRA in System Settings, reopen MIRA if macOS asks, then run the task again.');
+    }
+  };
   const checkDisplayLayout = () => {
     if (platform !== 'linux') return;
     const displays = screen.getAllDisplays();
@@ -99,7 +108,7 @@ function createComputerControl({ app, desktopCapturer, screen, dialog, systemPre
   };
   const assertSession = id => {
     if (!session || session.id !== id) throw new Error('Computer task stopped or expired.');
-    if (!consent || !hasPermissions() || now() >= session.expiresAt) { cancel(); throw new Error('Computer task stopped or expired. Check desktop permissions before retrying.'); }
+    if (!consent || !hasPermissions(session.needsScreen) || now() >= session.expiresAt) { cancel(); throw new Error('Computer task stopped or expired. Check desktop permissions before retrying.'); }
     return session;
   };
   async function control(active, action) {
@@ -127,10 +136,11 @@ function createComputerControl({ app, desktopCapturer, screen, dialog, systemPre
       if (!windowsShortcut || platform !== 'win32') throw new Error('Window selection is unavailable.');
       target = windowsShortcut.claim(targetTicket, window);
     }
+    const route = target ? null : nativeAppRoute(goal, platform);
+    const needsScreen = !route?.appOnly;
     const startingGeneration = generation;
     const assertStarting = () => {
       if (startingGeneration !== generation) throw new Error('Computer task stopped during setup.');
-      if (!hasPermissions()) throw new Error('Enable MIRA Accessibility and Screen Recording in desktop setup, then retry.');
     };
     checkDisplayLayout();
     assertStarting();
@@ -149,6 +159,18 @@ function createComputerControl({ app, desktopCapturer, screen, dialog, systemPre
         consent = true;
       }
     }
+    // Request OS access only after the user approves a computer task.
+    if (platform === 'darwin') {
+      if (!systemPreferences.isTrustedAccessibilityClient(false)) {
+        await requestSystemPermission?.('accessibility');
+        assertStarting();
+        if (!systemPreferences.isTrustedAccessibilityClient(false)) {
+          throw new Error('Allow Accessibility for MIRA in System Settings, then run the task again.');
+        }
+      }
+      if (needsScreen) await ensureScreenAccess(assertStarting);
+      assertStarting();
+    }
     const readStatus = () => runControl ? runControl({ type: 'status' }) :
       exec(helper, ['{"type":"status"}'], { timeout: 12_000, maxBuffer: 100_000, env: nativeEnvironment(), windowsHide: true })
         .then(r => JSON.parse(r.stdout)).catch(() => { throw new Error('Could not verify the foreground window. Computer control stopped.'); });
@@ -161,6 +183,7 @@ function createComputerControl({ app, desktopCapturer, screen, dialog, systemPre
       const state = await readStatus();
       assertStarting();
       if (target && !isSelectedWindow(target, state)) throw new Error('The selected window lost focus. Switch to it and press Ctrl+Alt+Space again.');
+      if (!hasPermissions(needsScreen)) throw new Error('Desktop access changed during setup. Run the task again.');
       if (!state?.success || state.accessibility === false) throw new Error(state?.message || 'Native computer control is unavailable.');
       if (!globalShortcut.register(shortcut, () => { cancel(); onEmergencyStop?.(); })) throw new Error('Emergency stop shortcut is unavailable.');
     } catch (error) {
@@ -169,7 +192,7 @@ function createComputerControl({ app, desktopCapturer, screen, dialog, systemPre
     }
     shortcutRegistered = true;
     session = { id: randomUUID(), goal: goal.trim(), expiresAt: now() + 300_000, steps: 0, observation: null, uncertainInputs: new Set(),
-      target, route: target ? null : nativeAppRoute(goal, platform), transport: runControl ? null : createControlTransport(helper, ['--serve']) };
+      target, route, needsScreen, transport: runControl ? null : createControlTransport(helper, ['--serve']) };
     onSessionChange?.(true);
     timer = setTimeout(cancel, 300_000); timer.unref?.();
     return { success: true, sessionId: session.id, stopShortcut: shortcut, platform, ...(session.route ? { fastApp: session.route.name } : {}) };
@@ -198,6 +221,11 @@ function createComputerControl({ app, desktopCapturer, screen, dialog, systemPre
   async function observe(id) {
     const active = assertSession(id);
     checkDisplayLayout();
+    if (!active.needsScreen) {
+      await ensureScreenAccess(() => assertSession(id));
+      assertSession(id);
+      active.needsScreen = true;
+    }
     active.observation = null;
     const before = await control(active, { type: 'status' });
     assertSession(id);

@@ -27,7 +27,6 @@ import {
   chooseDesktopWorkspace,
   configureDesktopDeepSeek,
   executeDesktopTool,
-  getDesktopPermissionStatus,
   getDesktopProviderStatus,
   getDesktopRuntimeInfo,
   requestDesktopCodeAssist,
@@ -88,11 +87,9 @@ export default function DesktopWorkspace({ style, onExitWorkspace }) {
   const activeTerminalIdRef = useRef(activeTerminalId);
   const terminalOutputRef = useRef(null);
   const terminalInputRef = useRef(null);
-  const [permissionStatus, setPermissionStatus] = useState(null);
-  const [showPermissions, setShowPermissions] = useState(false);
-  const [permissionBusy, setPermissionBusy] = useState('');
-  const [permissionError, setPermissionError] = useState('');
-  const [permissionMessage, setPermissionMessage] = useState('');
+  const [showWorkspaceSettings, setShowWorkspaceSettings] = useState(false);
+  const [settingsError, setSettingsError] = useState('');
+  const [settingsMessage, setSettingsMessage] = useState('');
   const [providerStatus, setProviderStatus] = useState(null);
   const [providerKey, setProviderKey] = useState('');
   const [providerBusy, setProviderBusy] = useState(false);
@@ -204,26 +201,15 @@ export default function DesktopWorkspace({ style, onExitWorkspace }) {
       setRuntime(info);
       if (info?.workspace) loadDirectory('');
     }).catch(() => setRuntime(null));
-    const refreshPermissionStatus = () => getDesktopPermissionStatus().then((status) => {
-      setPermissionStatus(status);
-      const introSeen = localStorage.getItem('mira-system-access-intro-v1') === 'seen';
-      if (status?.platform === 'darwin' && (status.updateRequired || !status.accessibility) && !introSeen) {
-        setShowPermissions(true);
-      }
-    }).catch(() => setPermissionStatus(null));
-    refreshPermissionStatus();
     const refreshProviderStatus = () => getDesktopProviderStatus().then(setProviderStatus).catch(() => setProviderStatus(null));
     const requireProviderReconnect = (event) => {
       refreshProviderStatus();
-      setPermissionError(event?.detail?.message || 'Reconnect the DeepSeek coding provider to continue.');
-      setPermissionMessage('');
-      setShowPermissions(true);
+      setSettingsError(event?.detail?.message || 'Reconnect the DeepSeek coding provider to continue.');
+      setSettingsMessage('');
+      setShowWorkspaceSettings(true);
     };
-    refreshProviderStatus();
-    window.addEventListener('focus', refreshPermissionStatus);
     window.addEventListener('mira:desktop-provider-required', requireProviderReconnect);
     return () => {
-      window.removeEventListener('focus', refreshPermissionStatus);
       window.removeEventListener('mira:desktop-provider-required', requireProviderReconnect);
     };
   }, [loadDirectory]);
@@ -307,41 +293,34 @@ export default function DesktopWorkspace({ style, onExitWorkspace }) {
     refreshWorkspaceIndex(false);
   }, [refreshApprovalStatus, refreshWorkspaceIndex, runtime?.workspace]);
 
-  function closePermissions() {
-    localStorage.setItem('mira-system-access-intro-v1', 'seen');
-    setShowPermissions(false);
-  }
+  const settingsDialog = useRef(null);
+  useEffect(() => {
+    if (!showWorkspaceSettings) return;
+    const dialog = settingsDialog.current;
+    dialog.showModal();
+    return () => dialog.close();
+  }, [showWorkspaceSettings]);
 
-  async function requestPermission(permission) {
-    setPermissionBusy(permission);
-    setPermissionError('');
-    setPermissionMessage('');
-    try {
-      const next = await requestDesktopPermission(permission);
-      setPermissionStatus(next);
-      if (next?.settingsOpened) {
-        setPermissionMessage('macOS System Settings opened. Enable MIRA, then return to the app.');
-      }
-    } catch (permissionError) {
-      setPermissionError(permissionError?.message || 'Could not open system permissions.');
-    } finally {
-      setPermissionBusy('');
-    }
+  function closeWorkspaceSettings() {
+    setShowWorkspaceSettings(false);
+    setProviderKey('');
+    setSettingsError('');
+    setSettingsMessage('');
   }
 
   async function configureCodingProvider(event) {
     event.preventDefault();
     if (!providerKey.trim()) return;
     setProviderBusy(true);
-    setPermissionError('');
-    setPermissionMessage('');
+    setSettingsError('');
+    setSettingsMessage('');
     try {
       const status = await configureDesktopDeepSeek(providerKey);
       setProviderStatus(status);
       setProviderKey('');
-      setPermissionMessage('DeepSeek coding access verified and stored securely on this device.');
+      setSettingsMessage('DeepSeek coding access verified and stored securely on this device.');
     } catch (providerError) {
-      setPermissionError(providerError?.message || 'Could not configure the coding provider.');
+      setSettingsError(providerError?.message || 'Could not configure the coding provider.');
     } finally {
       setProviderBusy(false);
     }
@@ -706,7 +685,7 @@ export default function DesktopWorkspace({ style, onExitWorkspace }) {
       });
       setWorkspaceCommandsTrusted(Boolean(JSON.parse(output).workspaceCommandsTrusted));
     } catch (trustError) {
-      setPermissionError(trustError?.message || 'Could not update command approval settings.');
+      setSettingsError(trustError?.message || 'Could not update command approval settings.');
     }
   }
 
@@ -795,8 +774,11 @@ export default function DesktopWorkspace({ style, onExitWorkspace }) {
           <button type="button" onClick={openBrowserTab} className="desktop-ide-button" aria-pressed={showBrowser} aria-label="Open localhost preview browser tab">
             <Globe2 size={13} /> Preview
           </button>
-          <button type="button" onClick={() => setShowPermissions(true)} className="desktop-ide-button" aria-label="Configure system access">
-            <ShieldCheck size={13} /> System access
+          <button type="button" onClick={() => {
+            setShowWorkspaceSettings(true);
+            getDesktopProviderStatus().then(setProviderStatus).catch(() => setProviderStatus(null));
+          }} className="desktop-ide-button" aria-haspopup="dialog">
+            <ShieldCheck size={13} /> Workspace settings
           </button>
           <button type="button" onClick={chooseWorkspace} className="desktop-ide-button">{runtime?.workspace ? 'Switch folder' : 'Open folder'}</button>
         </div>
@@ -953,7 +935,15 @@ export default function DesktopWorkspace({ style, onExitWorkspace }) {
           </div>
         </div>
       </div>
-      {error && <div className="desktop-workspace-error" role="alert">{error}</div>}
+      {error && <div className="desktop-workspace-error" role="alert">
+        {error}
+        {['darwin', 'win32'].includes(runtime?.platform) && /\b(?:EPERM|EACCES)\b/i.test(error) && (
+          <button type="button" className="desktop-ide-button" onClick={() =>
+            requestDesktopPermission('full-disk-access').catch(failure => setError(failure.message))}>
+            Open file access settings
+          </button>
+        )}
+      </div>}
       {showReview && (
         <div className="desktop-permission-overlay" role="dialog" aria-modal="true" aria-labelledby="desktop-review-title">
           <section className="desktop-review-dialog">
@@ -1013,60 +1003,19 @@ export default function DesktopWorkspace({ style, onExitWorkspace }) {
           </section>
         </div>
       )}
-      {showPermissions && (
-        <div className="desktop-permission-overlay" role="dialog" aria-modal="true" aria-labelledby="desktop-permission-title">
-          <section className="desktop-permission-dialog">
+      {showWorkspaceSettings && (
+        <dialog ref={settingsDialog} onCancel={closeWorkspaceSettings} aria-labelledby="desktop-permission-title"
+          className="desktop-permission-dialog m-auto max-h-[85dvh] max-w-[calc(100vw-2rem)] overflow-auto backdrop:bg-black/60">
             <div className="desktop-permission-heading">
               <div>
-                <span className="desktop-permission-eyebrow">Desktop permissions</span>
-                <h2 id="desktop-permission-title">Configure system access</h2>
+                <h2 id="desktop-permission-title">Workspace settings</h2>
               </div>
-              <button type="button" onClick={closePermissions} aria-label="Close system access dialog"><X size={18} /></button>
+              <button type="button" onClick={closeWorkspaceSettings} aria-label="Close workspace settings"><X size={18} /></button>
             </div>
-            <p>Selecting a workspace trusts in-workspace edits and non-destructive commands for the current app session. Destructive commands and Git publishing still require explicit approval.</p>
-            {permissionStatus?.updateRequired && (
-              <p className="desktop-permission-alert" role="alert">This installed MIRA desktop shell is outdated. Install the latest desktop build to enable native permission prompts.</p>
-            )}
             <div className="desktop-permission-list">
-              <article>
-                <div><strong>Accessibility</strong><span>Allows approved desktop automation.</span></div>
-                <button type="button" onClick={() => requestPermission('accessibility')} disabled={permissionStatus?.updateRequired || permissionBusy === 'accessibility' || permissionStatus?.accessibility === true} className="desktop-ide-button">
-                  {permissionStatus?.updateRequired ? 'Update required' : permissionStatus?.accessibility === true ? 'Allowed' : permissionBusy === 'accessibility' ? 'Opening…' : 'Request access'}
-                </button>
-              </article>
-              <article>
-                <div><strong>Full Disk Access</strong><span>Lets selected workspaces include protected folders.</span></div>
-                <button type="button" onClick={() => requestPermission('full-disk-access')} disabled={permissionStatus?.updateRequired || permissionBusy === 'full-disk-access'} className="desktop-ide-button">
-                  {permissionStatus?.updateRequired ? 'Update required' : permissionBusy === 'full-disk-access' ? 'Opening…' : 'Open settings'}
-                </button>
-              </article>
-              <article>
-                <div><strong>Screen capture</strong><span>Allows screenshots and screen sharing after operating-system approval.</span></div>
-                <button type="button" onClick={() => requestPermission('screen-capture')} disabled={permissionStatus?.updateRequired || permissionBusy === 'screen-capture'} className="desktop-ide-button">
-                  {permissionStatus?.screenCapture === 'granted' ? 'Allowed' : permissionBusy === 'screen-capture' ? 'Opening…' : 'Request access'}
-                </button>
-              </article>
-              <article>
-                <div><strong>Camera</strong><span>Enables camera input only while a MIRA feature is actively using it.</span></div>
-                <button type="button" onClick={() => requestPermission('camera')} disabled={permissionStatus?.updateRequired || permissionBusy === 'camera' || permissionStatus?.camera === 'granted'} className="desktop-ide-button">
-                  {permissionStatus?.camera === 'granted' ? 'Allowed' : permissionBusy === 'camera' ? 'Requesting…' : 'Request access'}
-                </button>
-              </article>
-              <article>
-                <div><strong>Microphone</strong><span>Used for voice conversations and optional local “Hey MIRA” listening.</span></div>
-                <button type="button" onClick={() => requestPermission('microphone')} disabled={permissionStatus?.updateRequired || permissionBusy === 'microphone' || permissionStatus?.microphone === 'granted'} className="desktop-ide-button">
-                  {permissionStatus?.microphone === 'granted' ? 'Allowed' : permissionBusy === 'microphone' ? 'Requesting…' : 'Request access'}
-                </button>
-              </article>
-              <article>
-                <div><strong>Location</strong><span>Enables local weather, nearby information, and other location-aware answers.</span></div>
-                <button type="button" onClick={() => requestPermission('location')} disabled={permissionStatus?.updateRequired || permissionBusy === 'location' || permissionStatus?.location === 'granted'} className="desktop-ide-button">
-                  {permissionStatus?.location === 'granted' ? 'Allowed' : permissionBusy === 'location' ? 'Requesting…' : 'Request access'}
-                </button>
-              </article>
               {hasCapability('approval.set') && (
                 <article>
-                  <div><strong>Workspace agent access</strong><span>Run in-workspace edits and non-destructive commands without repeated prompts until MIRA quits or you switch folders.</span></div>
+                  <div><strong>Trust this folder</strong><span>Allow routine edits and commands until you switch folders or quit MIRA. Publishing and destructive commands still ask first.</span></div>
                   <button type="button" onClick={toggleWorkspaceCommandTrust} className="desktop-ide-button">
                     {workspaceCommandsTrusted ? 'Revoke session trust' : 'Trust this session'}
                   </button>
@@ -1097,13 +1046,9 @@ export default function DesktopWorkspace({ style, onExitWorkspace }) {
                 </form>
               </article>
             </div>
-            {permissionError && <p className="desktop-permission-alert" role="alert">{permissionError}</p>}
-            {permissionMessage && <p className="desktop-permission-success" role="status">{permissionMessage}</p>}
-            {permissionStatus && !permissionStatus.updateRequired && permissionStatus.platform !== 'darwin' && (
-              <p className="desktop-permission-note">Your operating system does not require macOS Accessibility permission. Workspace selection and per-command approval remain active.</p>
-            )}
-          </section>
-        </div>
+            {settingsError && <p className="desktop-permission-alert" role="alert">{settingsError}</p>}
+            {settingsMessage && <p className="desktop-permission-success" role="status">{settingsMessage}</p>}
+        </dialog>
       )}
     </section>
   );
