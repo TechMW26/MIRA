@@ -20,4 +20,7 @@ jobs:
           sha256sum upstream/electron.exe
           image=clamav/clamav@sha256:8681c5ff4167d092926bf9a677d55a52d495850b64284407292f75b81d79c78e
           docker pull "$image"
-          docker run --rm --network none --security-opt=no-new-privileges --mount "type=bind,source=$PWD/upstream,target=/upstream,readonly" --entrypoint clamscan "$image" --max-filesize=1900M --max-scansize=3500M --alert-exceeds-max=yes /upstream/electron.exe
+          docker volume create definitions
+          docker run --rm -v definitions:/var/lib/clamav --entrypoint freshclam "$image" --stdout
+          docker run --rm --network none -v definitions:/var/lib/clamav:ro --entrypoint clamscan "$image" --version
+          docker run --rm --network none -v definitions:/var/lib/clamav:ro --security-opt=no-new-privileges --mount "type=bind,source=$PWD/upstream,target=/upstream,readonly" --entrypoint clamscan "$image" --max-filesize=1900M --max-scansize=3500M --alert-exceeds-max=yes /upstream/electron.exe
