@@ -1,7 +1,7 @@
 {
   "name": "mira",
   "private": true,
-  "version": "1.2.0",
+  "version": "1.2.1",
   "description": "MIRA - Multi-Intelligent Responsive Assistant",
   "author": "MW FutureTech",
   "main": "desktop/main.cjs",
@@ -126,7 +126,13 @@
     },
     "win": {
       "extraResources": [
-        { "from": "desktop/native/bin", "to": "app.asar.unpacked/desktop/native/bin", "filter": ["mira-control-win32-${arch}.exe"] }
+        {
+          "from": "desktop/native/bin",
+          "to": "app.asar.unpacked/desktop/native/bin",
+          "filter": [
+            "mira-control-win32-${arch}.exe"
+          ]
+        }
       ],
       "target": [
         "nsis",
@@ -135,7 +141,13 @@
     },
     "linux": {
       "extraResources": [
-        { "from": "desktop/native/bin", "to": "app.asar.unpacked/desktop/native/bin", "filter": ["mira-control-linux-${arch}"] }
+        {
+          "from": "desktop/native/bin",
+          "to": "app.asar.unpacked/desktop/native/bin",
+          "filter": [
+            "mira-control-linux-${arch}"
+          ]
+        }
       ]
     }
   }
