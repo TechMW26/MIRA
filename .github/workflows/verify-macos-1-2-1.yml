@@ -1,0 +1,97 @@
+name: Verify MIRA Desktop 1.2.1 macOS
+on:
+  push:
+    branches: [codex/mira-v1.2.1-release]
+    paths: [.github/workflows/verify-macos-1-2-1.yml]
+permissions: {}
+concurrency: mira-desktop-release-1-2-1-mac
+jobs:
+  scan_macos:
+    name: Scan macOS installer and unpacked application
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    permissions:
+      contents: write
+    env:
+      GH_REPO: TechMW26/MIRA
+      MAC: MIRA-1.2.1-macOS-Universal.dmg
+    steps:
+      - name: Download only the reviewed release bytes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir installers
+          gh release download v1.2.1 --repo "$GH_REPO" --pattern "$MAC" --dir installers
+          cd installers
+          printf '%s  %s\n' 15e0cf711272a9e4ec98571830dd71326ba3da04e55fe80140ce2a15b5e9b510 "$MAC" | sha256sum -c -
+      - name: Unpack the Mac disk image without launching the application
+        shell: bash
+        run: |
+          set -euo pipefail
+          z=$(command -v 7zz || command -v 7z)
+          mkdir -p contents/mac
+          "$z" l -slt "installers/$MAC" > "$RUNNER_TEMP/mac-list.txt"
+          python3 - <<'PY'
+          from pathlib import Path
+          import os
+          root = Path(os.environ['RUNNER_TEMP'])
+          files = []
+          for record in (root / 'mac-list.txt').read_text().split('\n\n'):
+              item = dict(line.split(' = ', 1) for line in record.splitlines() if ' = ' in line)
+              name = item.get('Path', '')
+              if '/MIRA.app/' in name and item.get('Mode', '').startswith('-') and item.get('Alternate Stream') != '+':
+                  assert not name.startswith('/') and '..' not in Path(name).parts
+                  files.append(name)
+          assert any(name.endswith('/MIRA.app/Contents/MacOS/MIRA') for name in files)
+          (root / 'mac-files.txt').write_text('\n'.join(files) + '\n')
+          PY
+          "$z" x -bd -y -scsUTF-8 -ocontents/mac "installers/$MAC" @"$RUNNER_TEMP/mac-files.txt" > /dev/null
+          test -s "contents/mac/MIRA 1.2.1-universal/MIRA.app/Contents/MacOS/MIRA"
+          test -s "contents/mac/MIRA 1.2.1-universal/MIRA.app/Contents/Resources/app.asar"
+      - name: Scan the release files and contents using the pinned official ClamAV database image
+        shell: bash
+        run: |
+          set -euo pipefail
+          image=clamav/clamav@sha256:8681c5ff4167d092926bf9a677d55a52d495850b64284407292f75b81d79c78e
+          docker pull "$image"
+          docker run --rm --network none --entrypoint clamscan "$image" --version
+          docker run --rm --network none --security-opt=no-new-privileges \
+            --mount "type=bind,source=$PWD/installers,target=/installers,readonly" \
+            --mount "type=bind,source=$PWD/contents,target=/contents,readonly" \
+            --entrypoint clamscan "$image" --recursive --infected --fail-if-cvd-older-than=7 \
+            --max-filesize=1900M --max-scansize=3500M --max-scantime=800000 --alert-exceeds-max=yes \
+            --follow-file-symlinks=0 --follow-dir-symlinks=0 /installers /contents | tee "$RUNNER_TEMP/clamav-result.txt"
+          grep -Eq '^Infected files: 0$' "$RUNNER_TEMP/clamav-result.txt"
+          grep -Eq '^Scanned files: [1-9][0-9]+$' "$RUNNER_TEMP/clamav-result.txt"
+          cat "$RUNNER_TEMP/clamav-result.txt" >> "$GITHUB_STEP_SUMMARY"
+
+  sign:
+    name: Sign verified download and record checksum
+    needs: scan_macos
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      id-token: write
+    env:
+      GH_REPO: TechMW26/MIRA
+      MAC: MIRA-1.2.1-macOS-Universal.dmg
+    steps:
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab
+        with:
+          cosign-release: v3.1.5
+      - name: Sign and verify the exact release candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh release view v1.2.1 --json isDraft,targetCommitish | jq -e '.isDraft and .targetCommitish=="690465f833c4d02d6cbfcf836baaf200f8de433d"'
+          gh release download v1.2.1 --pattern "$MAC"
+          printf '%s  %s\n' 15e0cf711272a9e4ec98571830dd71326ba3da04e55fe80140ce2a15b5e9b510 "$MAC" > SHA256SUMS
+          sha256sum --check SHA256SUMS
+          cosign sign-blob --yes --bundle "$MAC.sigstore.json" "$MAC"
+          cosign verify-blob --certificate-identity "https://github.com/TechMW26/MIRA/.github/workflows/verify-macos-1-2-1.yml@refs/heads/codex/mira-v1.2.1-release" --certificate-oidc-issuer https://token.actions.githubusercontent.com --bundle "$MAC.sigstore.json" "$MAC"
+          gh release upload v1.2.1 "$MAC.sigstore.json" SHA256SUMS
