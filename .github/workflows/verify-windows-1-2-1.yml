@@ -1,0 +1,112 @@
+name: Verify MIRA Desktop 1.2.1 Windows
+on:
+  push:
+    branches: [codex/mira-v1.2.1-release]
+    paths: [.github/workflows/verify-windows-1-2-1.yml]
+permissions: {}
+jobs:
+  scan_windows:
+    name: Scan Windows setup and unpacked application
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    permissions:
+      contents: write
+    env:
+      GH_REPO: TechMW26/MIRA
+      WIN: MIRA-1.2.1-Windows-x64-Setup.exe
+    steps:
+      - name: Download only the reviewed release bytes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir installers
+          gh release download qa-desktop-1.2.1-windows --repo "$GH_REPO" --pattern "$WIN" --dir installers
+          cd installers
+          printf '%s  %s\n' 291a55543c69b2a991ad682ed269f80b5281a8c3dbdef6b60b3880c8d2b013a5 "$WIN" | sha256sum -c -
+      - name: Extract the Windows application without launching it
+        shell: bash
+        run: |
+          set -euo pipefail
+          z=$(command -v 7zz || command -v 7z)
+          mkdir -p contents/windows
+          "$z" x -so "installers/$WIN" '$PLUGINSDIR/app-64.7z' > "$RUNNER_TEMP/windows-payload.7z"
+          "$z" x -bd -y -ocontents/windows "$RUNNER_TEMP/windows-payload.7z" > /dev/null
+          test -s contents/windows/MIRA.exe
+          test -s contents/windows/resources/app.asar.unpacked/desktop/native/bin/mira-control-win32-x64.exe
+      - name: Scan the release files and contents using the pinned official ClamAV database image
+        shell: bash
+        run: |
+          set -euo pipefail
+          image=clamav/clamav@sha256:8681c5ff4167d092926bf9a677d55a52d495850b64284407292f75b81d79c78e
+          docker pull "$image"
+          docker run --rm --network none --entrypoint clamscan "$image" --version
+          docker run --rm --network none --security-opt=no-new-privileges \
+            --mount "type=bind,source=$PWD/installers,target=/installers,readonly" \
+            --mount "type=bind,source=$PWD/contents,target=/contents,readonly" \
+            --entrypoint clamscan "$image" --recursive --infected --fail-if-cvd-older-than=7 \
+            --max-filesize=1900M --max-scansize=3500M --max-scantime=800000 --alert-exceeds-max=yes \
+            --follow-file-symlinks=0 --follow-dir-symlinks=0 /installers /contents | tee "$RUNNER_TEMP/clamav-result.txt"
+          grep -Eq '^Infected files: 0$' "$RUNNER_TEMP/clamav-result.txt"
+          grep -Eq '^Scanned files: [1-9][0-9]+$' "$RUNNER_TEMP/clamav-result.txt"
+          cat "$RUNNER_TEMP/clamav-result.txt" >> "$GITHUB_STEP_SUMMARY"
+
+
+  scan_defender:
+    name: Check Windows Defender availability and scan when active
+    runs-on: windows-2022
+    timeout-minutes: 18
+    permissions:
+      contents: write
+    env:
+      GH_REPO: TechMW26/MIRA
+      WIN: MIRA-1.2.1-Windows-x64-Setup.exe
+    steps:
+      - name: Inspect installed Windows antivirus
+        id: engine
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $defender = Get-Service WinDefend -ErrorAction SilentlyContinue
+          $active = $false
+          if ($defender -and $defender.Status -eq 'Running' -and (Get-Command Get-MpComputerStatus -ErrorAction SilentlyContinue)) {
+            $status = Get-MpComputerStatus
+            $active = [bool]($status.AntivirusEnabled -and $status.AMServiceEnabled)
+          }
+          if ($active) {
+            "active=true" >> $env:GITHUB_OUTPUT
+            "Microsoft Defender is available on this runner." >> $env:GITHUB_STEP_SUMMARY
+          } else {
+            "active=false" >> $env:GITHUB_OUTPUT
+            "Microsoft Defender is unavailable on this runner. See the mandatory ClamAV job for the Windows scan." >> $env:GITHUB_STEP_SUMMARY
+          }
+      - name: Scan the original Windows setup and check actual Defender detections
+        if: steps.engine.outputs.active == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Path installers | Out-Null
+          gh release download qa-desktop-1.2.1-windows --repo $env:GH_REPO --pattern $env:WIN --dir installers
+          if ($LASTEXITCODE -ne 0) { throw 'Release download failed.' }
+          $path = (Resolve-Path "installers/$env:WIN").Path
+          $expected = '291a55543c69b2a991ad682ed269f80b5281a8c3dbdef6b60b3880c8d2b013a5'
+          if ((Get-FileHash -Algorithm SHA256 $path).Hash -ne $expected) { throw 'Unexpected installer digest.' }
+          $status = Get-MpComputerStatus
+          if ($status.AntivirusSignatureAge -gt 7) {
+            Update-MpSignature -ErrorAction Stop
+            $status = Get-MpComputerStatus
+          }
+          if (!$status.AntivirusSignatureVersion -or $status.AntivirusSignatureAge -gt 7) { throw 'Defender signatures are unavailable or out of date.' }
+          $mp = Get-ChildItem "$env:ProgramData/Microsoft/Windows Defender/Platform/*/MpCmdRun.exe" -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1 -ExpandProperty FullName
+          if (!$mp) { $mp = "$env:ProgramFiles/Windows Defender/MpCmdRun.exe" }
+          if (!(Test-Path $mp)) { throw 'Defender reported active but MpCmdRun is unavailable.' }
+          $started = Get-Date
+          & $mp -Scan -ScanType 3 -File $path
+          if ($LASTEXITCODE -ne 0) { throw "Defender scan failed or detected a threat (code $LASTEXITCODE)." }
+          $detections = @(Get-MpThreatDetection -ErrorAction Stop | Where-Object { $_.InitialDetectionTime -ge $started -or ($_.Resources -match [regex]::Escape($path)) })
+          if ($detections.Count -gt 0) { throw 'Microsoft Defender recorded a threat detection.' }
+          if ((Get-FileHash -Algorithm SHA256 $path).Hash -ne $expected) { throw 'Defender modified or removed the release artifact.' }
+          "Microsoft Defender $($status.AntivirusSignatureVersion) scanned $env:WIN. No detections." >> $env:GITHUB_STEP_SUMMARY
